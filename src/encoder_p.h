@@ -14,6 +14,7 @@
 
 #include "dmabufhandler.h"
 #include "pipewireproduce_p.h"
+#include "vulkanutils_p.h"
 
 extern "C" {
 #include "libavcodec/avcodec.h"
@@ -190,16 +191,36 @@ protected:
      */
     QByteArray checkVaapi(const QSize &size);
     /**
-     * Create the libav contexts for the DRM subsystem.
+     * Check if Vulkan Video is supported for a given profile and stream size.
+     *
+     * @param profile The Vulkan Video profile to check.
+     * @param size The size of the stream to check.
+     *
+     * @return The path to a device node that can encode this stream. If
+     *         the stream cannot be encoded by the current hardware, an
+     *         empty QByteArray will be returned.
+     */
+    QByteArray checkVulkan(VulkanUtils::Profile profile, const QSize &size);
+    /**
+     * Create the libav contexts for the DRM subsystem using the VAAPI device.
      *
      * These contexts are used when doing import of dma-buf based frames.
      *
-     * @param path The path to a device node where the frames are.
      * @param size The size of the frames.
      *
      * @return true if the contexts were successfully created, false if not.
      */
     bool createDrmContext(const QSize &size);
+    /**
+     * Create the libav contexts for the DRM subsystem for an explicit render node.
+     *
+     * @param devicePath The path to a DRM render node where the frames live.
+     * @param size The size of the frames.
+     * @param swFormat The underlying software pixel format of the DMA-BUF frames.
+     *
+     * @return true if the contexts were successfully created, false if not.
+     */
+    bool createDrmContext(const QByteArray &devicePath, const QSize &size, AVPixelFormat swFormat = AV_PIX_FMT_0BGR);
     /**
      * @param quality The quality level for the encoder (0-100).
      *

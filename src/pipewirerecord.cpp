@@ -115,6 +115,8 @@ QString PipeWireRecord::extension() const
     static QHash<PipeWireBaseEncodedStream::Encoder, QString> s_extensions = {
         {PipeWireBaseEncodedStream::H264Main, QStringLiteral("mp4")},
         {PipeWireBaseEncodedStream::H264Baseline, QStringLiteral("mp4")},
+        {PipeWireBaseEncodedStream::HEVC, QStringLiteral("mp4")},
+        {PipeWireBaseEncodedStream::AV1, QStringLiteral("mp4")},
         {PipeWireBaseEncodedStream::VP8, QStringLiteral("webm")},
         {PipeWireBaseEncodedStream::VP9, QStringLiteral("webm")},
         {PipeWireBaseEncodedStream::WebP, QStringLiteral("webp")},

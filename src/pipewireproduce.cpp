@@ -29,6 +29,7 @@
 #include "libwebpencoder_p.h"
 #include "libx264encoder_p.h"
 #include "pipewireaudiosourcestream_p.h"
+#include "vulkanvideoencoder_p.h"
 
 #include "logging_frame_statistics.h"
 #if defined(Q_OS_OPENBSD)
@@ -843,6 +844,13 @@ std::unique_ptr<Encoder> PipeWireProduce::makeEncoder()
             }
         }
 
+        if (forcedEncoder.isNull() || forcedEncoder == u"h264_vulkan") {
+            auto encoder = std::make_unique<H264VulkanEncoder>(profile, this);
+            if (setupEncoder(encoder.get(), size)) {
+                return encoder;
+            }
+        }
+
         if (forcedEncoder.isNull() || forcedEncoder == u"libx264") {
             auto encoder = std::make_unique<LibX264Encoder>(profile, this);
             if (setupEncoder(encoder.get(), size)) {
@@ -853,6 +861,24 @@ std::unique_ptr<Encoder> PipeWireProduce::makeEncoder()
         // Try libopenh264 last, it's slower and has less features.
         if (forcedEncoder.isNull() || forcedEncoder == u"libopenh264") {
             auto encoder = std::make_unique<LibOpenH264Encoder>(profile, this);
+            if (setupEncoder(encoder.get(), size)) {
+                return encoder;
+            }
+        }
+        break;
+    }
+    case PipeWireBaseEncodedStream::HEVC: {
+        if (forcedEncoder.isNull() || forcedEncoder == u"hevc_vulkan") {
+            auto encoder = std::make_unique<HEVCVulkanEncoder>(this);
+            if (setupEncoder(encoder.get(), size)) {
+                return encoder;
+            }
+        }
+        break;
+    }
+    case PipeWireBaseEncodedStream::AV1: {
+        if (forcedEncoder.isNull() || forcedEncoder == u"av1_vulkan") {
+            auto encoder = std::make_unique<AV1VulkanEncoder>(this);
             if (setupEncoder(encoder.get(), size)) {
                 return encoder;
             }

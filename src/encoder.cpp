@@ -19,11 +19,14 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 }
 
 #include <libdrm/drm_fourcc.h>
 
 #include "vaapiutils_p.h"
+#include "vulkanutils_p.h"
+#include "vulkanvideoencoder_p.h"
 
 #include "logging_record.h"
 
@@ -178,7 +181,20 @@ void Encoder::setQuality(std::optional<quint8> quality)
 
 bool Encoder::supportsHardwareEncoding()
 {
-    return !VaapiUtils::instance()->devicePath().isEmpty();
+    if (!VaapiUtils::instance()->devicePath().isEmpty()) {
+        return true;
+    }
+
+    const auto vulkan = VulkanUtils::instance();
+    if (!vulkan->supportsAnyVideoEncode() || !VulkanVideoEncoder::hasConversionFilter()) {
+        return false;
+    }
+
+    return ((vulkan->supportsProfile(VulkanUtils::Profile::H264Main) || vulkan->supportsProfile(VulkanUtils::Profile::H264Baseline)
+             || vulkan->supportsProfile(VulkanUtils::Profile::H264High))
+            && avcodec_find_encoder_by_name("h264_vulkan"))
+        || (vulkan->supportsProfile(VulkanUtils::Profile::HEVCMain) && avcodec_find_encoder_by_name("hevc_vulkan"))
+        || (vulkan->supportsProfile(VulkanUtils::Profile::AV1Main) && avcodec_find_encoder_by_name("av1_vulkan"));
 }
 
 void Encoder::setEncodingPreference(PipeWireBaseEncodedStream::EncodingPreference preference)
@@ -345,11 +361,11 @@ HardwareEncoder::HardwareEncoder(PipeWireProduce *produce)
 HardwareEncoder::~HardwareEncoder()
 {
     if (m_drmFramesContext) {
-        av_free(m_drmFramesContext);
+        av_buffer_unref(&m_drmFramesContext);
     }
 
     if (m_drmContext) {
-        av_free(m_drmContext);
+        av_buffer_unref(&m_drmContext);
     }
 }
 
@@ -357,7 +373,6 @@ void HardwareEncoder::setQuality(std::optional<quint8> quality)
 {
     Encoder::setQuality(quality);
     if (m_avCodecContext) {
-        // For now we assume all hardware encoders are FFmpeg VA-API encoders.
         m_avCodecContext->global_quality = percentageToAbsoluteQuality(quality);
     }
 }
@@ -381,6 +396,12 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
         drmFrame->quality = percentageToFrameQuality(m_quality.value());
     }
 
+    // Provide color metadata so GPU conversion filters (e.g. scale_vulkan) select the right matrix and range.
+    drmFrame->color_range = (m_colorRange == PipeWireBaseEncodedStream::ColorRange::Full) ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+    drmFrame->color_primaries = AVCOL_PRI_BT709;
+    drmFrame->color_trc = AVCOL_TRC_BT709;
+    drmFrame->colorspace = AVCOL_SPC_BT709;
+
     AVDRMFrameDescriptor *frameDesc = (AVDRMFrameDescriptor *)av_mallocz(sizeof(AVDRMFrameDescriptor));
     frameDesc->nb_layers = 1;
     frameDesc->layers[0].nb_planes = attribs.planes.count();
@@ -403,8 +424,9 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
     }
 
     if (auto result = av_buffersrc_add_frame(m_inputFilter, drmFrame); result < 0) {
-        qCDebug(PIPEWIRERECORD_LOGGING) << "Failed sending frame for encoding" << av_err2str(result);
-        av_frame_unref(drmFrame);
+        qCDebug(PIPEWIRERECORD_LOGGING) << "Failed sending frame for encoding" << av_err2str(result) << "- requesting modifier renegotiation";
+        m_produce->m_stream->renegotiateModifierFailed(frame.format, attribs.modifier);
+        av_frame_free(&drmFrame);
         return false;
     }
 
@@ -435,14 +457,48 @@ QByteArray HardwareEncoder::checkVaapi(const QSize &size)
     return utils->devicePath();
 }
 
+QByteArray HardwareEncoder::checkVulkan(VulkanUtils::Profile profile, const QSize &size)
+{
+    auto utils = VulkanUtils::instance();
+    if (utils->devicePath().isEmpty() || !utils->supportsProfile(profile)) {
+        qCDebug(PIPEWIRERECORD_LOGGING) << "Vulkan Video encoding is not supported for the requested profile on this device.";
+        return QByteArray{};
+    }
+
+    const auto minSize = utils->minimumSize(profile);
+    if (size.width() < minSize.width() || size.height() < minSize.height()) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "less than minimum supported Vulkan Video size" << minSize;
+        return QByteArray{};
+    }
+
+    const auto maxSize = utils->maximumSize(profile);
+    if (size.width() > maxSize.width() || size.height() > maxSize.height()) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "exceeds maximum supported Vulkan Video size" << maxSize;
+        return QByteArray{};
+    }
+
+    return utils->devicePath();
+}
+
 bool HardwareEncoder::createDrmContext(const QSize &size)
 {
-    auto path = checkVaapi(size);
-    if (path.isEmpty()) {
+    return createDrmContext(checkVaapi(size), size, AV_PIX_FMT_0BGR);
+}
+
+bool HardwareEncoder::createDrmContext(const QByteArray &devicePath, const QSize &size, AVPixelFormat swFormat)
+{
+    if (devicePath.isEmpty()) {
         return false;
     }
 
-    int err = av_hwdevice_ctx_create(&m_drmContext, AV_HWDEVICE_TYPE_DRM, path.data(), NULL, AV_HWFRAME_MAP_READ);
+    if (m_drmFramesContext) {
+        av_buffer_unref(&m_drmFramesContext);
+    }
+    if (m_drmContext) {
+        av_buffer_unref(&m_drmContext);
+    }
+
+    int err = av_hwdevice_ctx_create(&m_drmContext, AV_HWDEVICE_TYPE_DRM, devicePath.constData(), nullptr, AV_HWFRAME_MAP_READ);
     if (err < 0) {
         qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to create DRM device. Error" << av_err2str(err);
         return false;
@@ -456,7 +512,7 @@ bool HardwareEncoder::createDrmContext(const QSize &size)
 
     auto framesContext = reinterpret_cast<AVHWFramesContext *>(m_drmFramesContext->data);
     framesContext->format = AV_PIX_FMT_DRM_PRIME;
-    framesContext->sw_format = AV_PIX_FMT_0BGR;
+    framesContext->sw_format = swFormat;
     framesContext->width = size.width();
     framesContext->height = size.height();
 
@@ -465,6 +521,8 @@ bool HardwareEncoder::createDrmContext(const QSize &size)
         av_buffer_unref(&m_drmFramesContext);
         return false;
     }
+
+    qCDebug(PIPEWIRERECORD_LOGGING) << "Created DRM frames context for" << devicePath << "with sw_format" << av_get_pix_fmt_name(swFormat) << "size" << size;
 
     return true;
 }

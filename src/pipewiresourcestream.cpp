@@ -13,6 +13,7 @@
 #include "pwhelpers.h"
 #include "rendernodecontext_p.h"
 #include "vaapiutils_p.h"
+#include "vulkanutils_p.h"
 
 #include <libdrm/drm_fourcc.h>
 #include <spa/utils/result.h>
@@ -194,12 +195,23 @@ static QHash<spa_video_format, QList<uint64_t>> queryDmaBufModifiers(EGLDisplay 
         usableModifiers.reserve(count + 1);
         if (usageHint == PipeWireSourceStream::UsageHint::EncodeHardware) {
             auto vaapi = VaapiUtils::instance();
+            auto vulkan = VulkanUtils::instance();
+            const bool useVaapi = !vaapi->devicePath().isEmpty();
+            const bool useVulkan = !useVaapi && vulkan->supportsAnyVideoEncode();
             for (int i = 0; i < queriedModifiers.size(); ++i) {
                 if (externalOnly[i]) {
                     continue;
                 }
                 const uint64_t modifier = queriedModifiers[i];
-                if (vaapi->supportsModifier(drm_format, modifier)) {
+                if (useVaapi) {
+                    if (vaapi->supportsModifier(drm_format, modifier)) {
+                        usableModifiers.append(modifier);
+                    }
+                } else if (useVulkan) {
+                    if (vulkan->supportsModifier(drm_format, modifier)) {
+                        usableModifiers.append(modifier);
+                    }
+                } else {
                     usableModifiers.append(modifier);
                 }
             }

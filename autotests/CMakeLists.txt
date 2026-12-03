@@ -1,3 +1,8 @@
+set(VULKAN_LINK_LIBRARIES)
+if (Vulkan_FOUND)
+    set(VULKAN_LINK_LIBRARIES Vulkan::Vulkan)
+endif()
+
 ecm_add_test(TEST_NAME TestEncoder
     TestEncoder.cpp
 
@@ -5,6 +10,7 @@ ecm_add_test(TEST_NAME TestEncoder
     ${CMAKE_SOURCE_DIR}/src/encoder.cpp
     ${CMAKE_SOURCE_DIR}/src/gifencoder.cpp
     ${CMAKE_SOURCE_DIR}/src/h264vaapiencoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/vulkanvideoencoder.cpp
     ${CMAKE_SOURCE_DIR}/src/libx264encoder.cpp
     ${CMAKE_SOURCE_DIR}/src/libopenh264encoder.cpp
     ${CMAKE_SOURCE_DIR}/src/libvpxencoder.cpp
@@ -14,12 +20,14 @@ ecm_add_test(TEST_NAME TestEncoder
     ${CMAKE_SOURCE_DIR}/src/pipewireproduce.cpp
     ${CMAKE_SOURCE_DIR}/src/pipewirebaseencodedstream.cpp
     ${CMAKE_SOURCE_DIR}/src/vaapiutils.cpp
+    ${CMAKE_SOURCE_DIR}/src/vulkanutils.cpp
     ${CMAKE_SOURCE_DIR}/src/rendernodecontext.cpp
 
     ${CMAKE_BINARY_DIR}/src/logging_record.cpp
     ${CMAKE_BINARY_DIR}/src/logging_frame_statistics.cpp
     ${CMAKE_BINARY_DIR}/src/logging_libav.cpp
     ${CMAKE_BINARY_DIR}/src/logging_vaapi.cpp
+    ${CMAKE_BINARY_DIR}/src/logging_vulkan.cpp
 
     LINK_LIBRARIES
     Qt::GuiPrivate
@@ -37,9 +45,13 @@ ecm_add_test(TEST_NAME TestEncoder
     PkgConfig::LIBVA-drm
     epoxy::epoxy
     Libdrm::Libdrm
+    ${VULKAN_LINK_LIBRARIES}
 )
 
 target_include_directories(TestEncoder PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/src)
+if (Vulkan_FOUND)
+    target_compile_definitions(TestEncoder PRIVATE HAVE_VULKAN=1)
+endif()
 
 ecm_add_test(TEST_NAME TestAudioEncoder
     TestAudioEncoder.cpp
@@ -51,6 +63,7 @@ ecm_add_test(TEST_NAME TestAudioEncoder
     ${CMAKE_SOURCE_DIR}/src/encoder.cpp
     ${CMAKE_SOURCE_DIR}/src/gifencoder.cpp
     ${CMAKE_SOURCE_DIR}/src/h264vaapiencoder.cpp
+    ${CMAKE_SOURCE_DIR}/src/vulkanvideoencoder.cpp
     ${CMAKE_SOURCE_DIR}/src/libx264encoder.cpp
     ${CMAKE_SOURCE_DIR}/src/libopenh264encoder.cpp
     ${CMAKE_SOURCE_DIR}/src/libvpxencoder.cpp
@@ -60,12 +73,14 @@ ecm_add_test(TEST_NAME TestAudioEncoder
     ${CMAKE_SOURCE_DIR}/src/pipewireproduce.cpp
     ${CMAKE_SOURCE_DIR}/src/pipewirebaseencodedstream.cpp
     ${CMAKE_SOURCE_DIR}/src/vaapiutils.cpp
+    ${CMAKE_SOURCE_DIR}/src/vulkanutils.cpp
     ${CMAKE_SOURCE_DIR}/src/rendernodecontext.cpp
 
     ${CMAKE_BINARY_DIR}/src/logging_record.cpp
     ${CMAKE_BINARY_DIR}/src/logging_frame_statistics.cpp
     ${CMAKE_BINARY_DIR}/src/logging_libav.cpp
     ${CMAKE_BINARY_DIR}/src/logging_vaapi.cpp
+    ${CMAKE_BINARY_DIR}/src/logging_vulkan.cpp
 
     LINK_LIBRARIES
     Qt::GuiPrivate
@@ -83,6 +98,10 @@ ecm_add_test(TEST_NAME TestAudioEncoder
     PkgConfig::LIBVA-drm
     epoxy::epoxy
     Libdrm::Libdrm
+    ${VULKAN_LINK_LIBRARIES}
 )
 
 target_include_directories(TestAudioEncoder PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_BINARY_DIR}/src)
+if (Vulkan_FOUND)
+    target_compile_definitions(TestAudioEncoder PRIVATE HAVE_VULKAN=1)
+endif()

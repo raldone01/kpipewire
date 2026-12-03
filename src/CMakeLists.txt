@@ -19,6 +19,12 @@ ecm_qt_declare_logging_category(kpipewire_SRCS
                             CATEGORY_NAME kpipewire_vaapi_logging
                             DESCRIPTION "PipeWire components for KDE - VAAPI related messages"
                             EXPORT KPipeWire)
+ecm_qt_declare_logging_category(kpipewire_SRCS
+                            HEADER logging_vulkan.h
+                            IDENTIFIER PIPEWIREVULKAN_LOGGING
+                            CATEGORY_NAME kpipewire_vulkan_logging
+                            DESCRIPTION "PipeWire components for KDE - Vulkan related messages"
+                            EXPORT KPipeWire)
 ecm_qt_declare_logging_category(kpipewiredmabuf_SRCS
                             HEADER logging_dmabuf.h
                             IDENTIFIER PIPEWIREDMABUF_LOGGING
@@ -64,6 +70,7 @@ target_sources(KPipeWire PRIVATE
     glhelpers.cpp
     pwhelpers.cpp
     vaapiutils.cpp
+    vulkanutils.cpp
     ${kpipewire_SRCS}
 )
 
@@ -72,6 +79,11 @@ target_compile_options(KPipeWire PUBLIC -Wno-zero-as-null-pointer-constant -Wno-
 
 target_link_libraries(KPipeWire PRIVATE Qt::Quick Qt::GuiPrivate Qt::OpenGL KF6::I18n
     KF6::CoreAddons PkgConfig::PipeWire epoxy::epoxy PkgConfig::GBM Libdrm::Libdrm PkgConfig::LIBVA PkgConfig::LIBVA-drm)
+
+if (Vulkan_FOUND)
+    target_compile_definitions(KPipeWire PRIVATE HAVE_VULKAN=1)
+    target_link_libraries(KPipeWire PRIVATE Vulkan::Vulkan)
+endif()
 
 target_link_libraries(KPipeWire PRIVATE EGL::EGL)
 
@@ -140,6 +152,7 @@ add_library(KPipeWireRecord ${kpipewirerecord_SRCS}
                             libopusencoder.cpp
                             gifencoder.cpp
                             h264vaapiencoder.cpp
+                            vulkanvideoencoder.cpp
                             libx264encoder.cpp
                             libopenh264encoder.cpp
                             libvpxencoder.cpp
