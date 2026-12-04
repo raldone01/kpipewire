@@ -307,10 +307,12 @@ private Q_SLOTS:
         QFETCH(AVCodecID, codecId);
 
         if (!avcodec_find_encoder_by_name(avcodecEncoder.data())) {
-            QSKIP("Skipping because the Vulkan encoder was not found");
+            const QByteArray msg = QByteArrayLiteral("NOT TESTED: FFmpeg build does not include Vulkan encoder '") + avcodecEncoder + '\'';
+            QSKIP(msg.constData());
         }
         if (!VulkanUtils::instance()->supportsProfile(vulkanProfile)) {
-            QSKIP("Skipping because Vulkan Video encoding is not supported for this profile on this device");
+            const QByteArray msg = QByteArrayLiteral("NOT TESTED: GPU/driver does not advertise Vulkan Video encode support for '") + avcodecEncoder + '\'';
+            QSKIP(msg.constData());
         }
 
         constexpr int kSize = 512;
@@ -371,8 +373,16 @@ private Q_SLOTS:
         if (!decoder) {
             decoder = avcodec_find_decoder(codecId);
         }
-        if (!decoder) {
-            QSKIP("Encoded packets produced, but no FFmpeg decoder is available for this codec to verify pixels");
+        if (!decoder || (codecId == AV_CODEC_ID_AV1 && std::strcmp(decoder->name, "av1") == 0)) {
+            const QByteArray msg = QStringLiteral(
+                                       "PARTIALLY TESTED ONLY: '%1' encoded %2 packet(s), but pixel decoding was NOT verified "
+                                       "because this FFmpeg build has no software decoder for codec '%3' "
+                                       "(install full FFmpeg / libdav1d to run full decode + color verification)")
+                                       .arg(QLatin1String(avcodecEncoder))
+                                       .arg(packets.size())
+                                       .arg(QLatin1String(avcodec_get_name(codecId)))
+                                       .toUtf8();
+            QSKIP(msg.constData());
         }
 
         AVCodecContext *decCtx = avcodec_alloc_context3(decoder);
@@ -463,6 +473,8 @@ private Q_SLOTS:
         checkQuadrant(kHalf + kHalf / 2, kHalf / 2, "Green (top-right)", false, true, false);
         checkQuadrant(kHalf / 2, kHalf + kHalf / 2, "Blue (bottom-left)", false, false, true);
         checkQuadrant(kHalf + kHalf / 2, kHalf + kHalf / 2, "White (bottom-right)", true, true, true);
+        qInfo() << "Verified" << kSize << "x" << kSize << "RGBW encode/decode roundtrip for" << avcodecEncoder
+                << "using FFmpeg decoder" << decoder->name << "(" << packets.size() << "packets)";
 #endif
     }
 
