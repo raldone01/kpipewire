@@ -26,6 +26,7 @@ extern "C" {
 #include <libavfilter/buffersrc.h>
 #include <libavfilter/version.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/log.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 // >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
@@ -343,6 +344,10 @@ bool VulkanVideoEncoder::recreateVulkanContextWithoutQueueFlags()
 
 bool VulkanVideoEncoder::initialize(const QSize &size)
 {
+    if (const QByteArray avDebug = qgetenv("KPIPEWIRE_AV_DEBUG"); !avDebug.isEmpty()) {
+        av_log_set_level(avDebug == "trace" ? AV_LOG_TRACE : AV_LOG_DEBUG);
+    }
+
     if (!hasConversionFilter()) {
         qCWarning(PIPEWIRERECORD_LOGGING) << "No usable Vulkan RGB-to-NV12 conversion filter (libplacebo) available for" << codecName();
         return false;
