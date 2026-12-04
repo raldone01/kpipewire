@@ -345,11 +345,11 @@ HardwareEncoder::HardwareEncoder(PipeWireProduce *produce)
 HardwareEncoder::~HardwareEncoder()
 {
     if (m_drmFramesContext) {
-        av_free(m_drmFramesContext);
+        av_buffer_unref(&m_drmFramesContext);
     }
 
     if (m_drmContext) {
-        av_free(m_drmContext);
+        av_buffer_unref(&m_drmContext);
     }
 }
 
@@ -403,8 +403,8 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
     }
 
     if (auto result = av_buffersrc_add_frame(m_inputFilter, drmFrame); result < 0) {
-        qCDebug(PIPEWIRERECORD_LOGGING) << "Failed sending frame for encoding" << av_err2str(result);
-        av_frame_unref(drmFrame);
+        qCDebug(PIPEWIRERECORD_LOGGING) << "Failed sending frame for encoding:" << av_err2str(result);
+        av_frame_free(&drmFrame);
         return false;
     }
 
