@@ -397,11 +397,13 @@ bool VulkanVideoEncoder::initialize(const QSize &size)
         return true;
     }
 
-    if (fallbackToAlternativeProfile()) {
+    while (fallbackToAlternativeProfile()) {
         if (openCodec(codec, size, true)) {
             return true;
         }
-        return openCodec(codec, size, false);
+        if (openCodec(codec, size, false)) {
+            return true;
+        }
     }
 
     return false;
@@ -708,6 +710,11 @@ bool H264VulkanEncoder::fallbackToAlternativeProfile()
     if (m_profile == H264Profile::Baseline) {
         qCWarning(PIPEWIRERECORD_LOGGING) << "h264_vulkan failed with Constrained Baseline profile, falling back to Main profile";
         m_profile = H264Profile::Main;
+        return true;
+    }
+    if (m_profile == H264Profile::Main) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "h264_vulkan failed with Main profile, falling back to High profile";
+        m_profile = H264Profile::High;
         return true;
     }
     return false;
