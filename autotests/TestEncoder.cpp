@@ -363,7 +363,14 @@ private Q_SLOTS:
         const auto &packets = m_produce->packets();
         QVERIFY2(!packets.empty(), "Vulkan encoder produced no packets");
 
-        const AVCodec *decoder = avcodec_find_decoder(codecId);
+        const AVCodec *decoder = nullptr;
+        if (codecId == AV_CODEC_ID_AV1) {
+            // FFmpeg's built-in "av1" decoder is hwaccel-only; prefer libdav1d for software decode.
+            decoder = avcodec_find_decoder_by_name("libdav1d");
+        }
+        if (!decoder) {
+            decoder = avcodec_find_decoder(codecId);
+        }
         if (!decoder) {
             QSKIP("Encoded packets produced, but no FFmpeg decoder is available for this codec to verify pixels");
         }
