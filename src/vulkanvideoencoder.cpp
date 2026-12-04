@@ -458,24 +458,12 @@ bool VulkanVideoEncoder::buildFilterGraph(const QSize &size, bool allowQueueFlag
         return false;
     }
 
-    // Allocate and bind m_vulkanContext BEFORE avfilter_init_str() so hwmap and
-    // libplacebo/scale_vulkan initialize directly on the shared VkDevice.
-    AVFilterContext *hwmapFilter = avfilter_graph_alloc_filter(m_avFilterGraph, avfilter_get_by_name("hwmap"), "hwmap");
-    if (!hwmapFilter) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to allocate hwmap filter";
-        return false;
-    }
-    hwmapFilter->hw_device_ctx = av_buffer_ref(m_vulkanContext);
-    ret = avfilter_init_str(hwmapFilter, "mode=direct");
-    if (ret < 0) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to init hwmap filter" << av_err2str(ret);
-        return false;
-    }
-
     const auto colorRange = m_colorRange == PipeWireBaseEncodedStream::ColorRange::Full ? "full"s : "limited"s;
-    // Prefer libplacebo when available: it handles RGBx -> NV12 with explicit
-    // BT.709 color space and range fully on the Vulkan device.
+    // Prefer libplacebo when available: it imports AV_PIX_FMT_DRM_PRIME DMA-BUFs
+    // directly into Vulkan (PL_HANDLE_DMA_BUF) and converts RGBx -> NV12 with
+    // explicit BT.709 color space and range into AV_PIX_FMT_VULKAN output frames.
     AVFilterContext *convertFilter = nullptr;
+    AVFilterContext *hwmapFilter = nullptr;
     bool usingLibplacebo = false;
     if (const AVFilter *placebo = avfilter_get_by_name("libplacebo")) {
         usingLibplacebo = true;
@@ -491,6 +479,18 @@ bool VulkanVideoEncoder::buildFilterGraph(const QSize &size, bool allowQueueFlag
         ret = avfilter_init_str(convertFilter, args.c_str());
 #if LIBAVFILTER_VERSION_MAJOR < 12
     } else if (const AVFilter *scaleVulkan = avfilter_get_by_name("scale_vulkan")) {
+        hwmapFilter = avfilter_graph_alloc_filter(m_avFilterGraph, avfilter_get_by_name("hwmap"), "hwmap");
+        if (!hwmapFilter) {
+            qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to allocate hwmap filter";
+            return false;
+        }
+        hwmapFilter->hw_device_ctx = av_buffer_ref(m_vulkanContext);
+        ret = avfilter_init_str(hwmapFilter, "mode=direct");
+        if (ret < 0) {
+            qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to init hwmap filter" << av_err2str(ret);
+            return false;
+        }
+
         convertFilter = avfilter_graph_alloc_filter(m_avFilterGraph, scaleVulkan, "scale_vulkan");
         if (!convertFilter) {
             qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to allocate scale_vulkan filter";
@@ -515,11 +515,19 @@ bool VulkanVideoEncoder::buildFilterGraph(const QSize &size, bool allowQueueFlag
         return false;
     }
 
-    if ((ret = avfilter_link(m_inputFilter, 0, hwmapFilter, 0)) < 0
-        || (ret = avfilter_link(hwmapFilter, 0, convertFilter, 0)) < 0
-        || (ret = avfilter_link(convertFilter, 0, m_outputFilter, 0)) < 0) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed linking Vulkan filter graph" << av_err2str(ret);
-        return false;
+    if (hwmapFilter) {
+        if ((ret = avfilter_link(m_inputFilter, 0, hwmapFilter, 0)) < 0
+            || (ret = avfilter_link(hwmapFilter, 0, convertFilter, 0)) < 0
+            || (ret = avfilter_link(convertFilter, 0, m_outputFilter, 0)) < 0) {
+            qCWarning(PIPEWIRERECORD_LOGGING) << "Failed linking Vulkan filter graph" << av_err2str(ret);
+            return false;
+        }
+    } else {
+        if ((ret = avfilter_link(m_inputFilter, 0, convertFilter, 0)) < 0
+            || (ret = avfilter_link(convertFilter, 0, m_outputFilter, 0)) < 0) {
+            qCWarning(PIPEWIRERECORD_LOGGING) << "Failed linking Vulkan filter graph" << av_err2str(ret);
+            return false;
+        }
     }
 
     ret = avfilter_graph_config(m_avFilterGraph, nullptr);
