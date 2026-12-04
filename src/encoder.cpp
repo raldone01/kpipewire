@@ -8,7 +8,9 @@
 
 #include "encoder_p.h"
 
+#include <algorithm>
 #include <mutex>
+#include <unistd.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -19,6 +21,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/hwcontext_drm.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 }
 
 #include <libdrm/drm_fourcc.h>
@@ -246,9 +249,12 @@ bool SoftwareEncoder::filterFrame(const PipeWireFrame &frame)
         avFrame->quality = percentageToFrameQuality(m_quality.value());
     }
 
-    av_frame_get_buffer(avFrame.get(), 32);
+    if (auto result = av_frame_get_buffer(avFrame.get(), 32); result < 0) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to allocate frame buffer:" << av_err2str(result);
+        return false;
+    }
 
-    const std::uint8_t *buffers[] = {image.constBits(), nullptr};
+    const std::uint8_t *buffers[] = {image.constBits(), nullptr, nullptr, nullptr};
     const int strides[] = {static_cast<int>(image.bytesPerLine()), 0, 0, 0};
 
     av_image_copy(avFrame->data, avFrame->linesize, buffers, strides, static_cast<AVPixelFormat>(avFrame->format), size.width(), size.height());
@@ -260,7 +266,8 @@ bool SoftwareEncoder::filterFrame(const PipeWireFrame &frame)
     // We do not use av_buffersrc_add_frame here because it actually has poor semantics with regards to ownership.
     // av_buffersrc_write_frame never takes ownership so we are in charge!
     if (auto result = av_buffersrc_write_frame(m_inputFilter, avFrame.get()); result < 0) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to submit frame for filtering";
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to submit frame for filtering:" << av_err2str(result);
+        return false;
     }
 
     return true;
@@ -357,7 +364,6 @@ void HardwareEncoder::setQuality(std::optional<quint8> quality)
 {
     Encoder::setQuality(quality);
     if (m_avCodecContext) {
-        // For now we assume all hardware encoders are FFmpeg VA-API encoders.
         m_avCodecContext->global_quality = percentageToAbsoluteQuality(quality);
     }
 }
@@ -369,6 +375,11 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
     }
 
     auto attribs = frame.dmabuf.value();
+    const off_t fdSize = lseek(attribs.planes[0].fd, 0, SEEK_END);
+    if (fdSize <= 0) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to query DMA-BUF size:" << (fdSize < 0 ? strerror(errno) : "empty buffer");
+        return false;
+    }
 
     auto drmFrame = av_frame_alloc();
     if (!drmFrame) {
@@ -394,7 +405,7 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
     frameDesc->nb_objects = 1;
     frameDesc->objects[0].fd = attribs.planes[0].fd;
     frameDesc->objects[0].format_modifier = attribs.modifier;
-    frameDesc->objects[0].size = attribs.width * attribs.height * 4;
+    frameDesc->objects[0].size = static_cast<size_t>(fdSize);
 
     drmFrame->data[0] = reinterpret_cast<uint8_t *>(frameDesc);
     drmFrame->buf[0] = av_buffer_create(reinterpret_cast<uint8_t *>(frameDesc), sizeof(*frameDesc), av_buffer_default_free, nullptr, 0);
@@ -435,14 +446,20 @@ QByteArray HardwareEncoder::checkVaapi(const QSize &size)
     return utils->devicePath();
 }
 
-bool HardwareEncoder::createDrmContext(const QSize &size)
+bool HardwareEncoder::createDrmContext(const QByteArray &devicePath, const QSize &size, AVPixelFormat swFormat)
 {
-    auto path = checkVaapi(size);
-    if (path.isEmpty()) {
+    if (devicePath.isEmpty()) {
         return false;
     }
 
-    int err = av_hwdevice_ctx_create(&m_drmContext, AV_HWDEVICE_TYPE_DRM, path.data(), NULL, AV_HWFRAME_MAP_READ);
+    if (m_drmFramesContext) {
+        av_buffer_unref(&m_drmFramesContext);
+    }
+    if (m_drmContext) {
+        av_buffer_unref(&m_drmContext);
+    }
+
+    int err = av_hwdevice_ctx_create(&m_drmContext, AV_HWDEVICE_TYPE_DRM, devicePath.constData(), nullptr, AV_HWFRAME_MAP_READ);
     if (err < 0) {
         qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to create DRM device. Error" << av_err2str(err);
         return false;
@@ -456,7 +473,7 @@ bool HardwareEncoder::createDrmContext(const QSize &size)
 
     auto framesContext = reinterpret_cast<AVHWFramesContext *>(m_drmFramesContext->data);
     framesContext->format = AV_PIX_FMT_DRM_PRIME;
-    framesContext->sw_format = AV_PIX_FMT_0BGR;
+    framesContext->sw_format = swFormat;
     framesContext->width = size.width();
     framesContext->height = size.height();
 
@@ -465,6 +482,8 @@ bool HardwareEncoder::createDrmContext(const QSize &size)
         av_buffer_unref(&m_drmFramesContext);
         return false;
     }
+
+    qCDebug(PIPEWIRERECORD_LOGGING) << "Created DRM frames context for" << devicePath << "with sw_format" << av_get_pix_fmt_name(swFormat) << "size" << size;
 
     return true;
 }

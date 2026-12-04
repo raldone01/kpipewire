@@ -34,7 +34,11 @@ class Encoder : public QObject
 {
     Q_OBJECT
 public:
-    enum class H264Profile { Baseline, Main, High };
+    enum class H264Profile {
+        Baseline,
+        Main,
+        High
+    };
 
     /**
      * Constructor.
@@ -190,16 +194,28 @@ protected:
      */
     QByteArray checkVaapi(const QSize &size);
     /**
-     * Create the libav contexts for the DRM subsystem.
+     * Check if Vulkan Video is supported for a given profile and stream size.
      *
-     * These contexts are used when doing import of dma-buf based frames.
+     * @param profile The Vulkan Video profile to check.
+     * @param size The size of the stream to check.
      *
-     * @param path The path to a device node where the frames are.
+     * @return The path to a device node that can encode this stream. If
+     *         the stream cannot be encoded by the current hardware, an
+     *         empty QByteArray will be returned.
+     */
+    QByteArray checkVulkan(VulkanUtils::Profile profile, const QSize &size);
+    /**
+     * Create the libav contexts for the DRM subsystem for an explicit render node.
+     *
+     * These contexts are used when importing dma-buf based frames.
+     *
+     * @param devicePath The path to a DRM render node where the frames live.
      * @param size The size of the frames.
+     * @param swFormat The underlying software pixel format of the DMA-BUF frames.
      *
      * @return true if the contexts were successfully created, false if not.
      */
-    bool createDrmContext(const QSize &size);
+    bool createDrmContext(const QByteArray &devicePath, const QSize &size, AVPixelFormat swFormat);
     /**
      * @param quality The quality level for the encoder (0-100).
      *

@@ -36,7 +36,8 @@ H264VAAPIEncoder::H264VAAPIEncoder(H264Profile profile, PipeWireProduce *produce
 
 bool H264VAAPIEncoder::initialize(const QSize &size)
 {
-    if (!createDrmContext(size)) {
+    const QByteArray devicePath = checkVaapi(size);
+    if (!createDrmContext(devicePath, size, AV_PIX_FMT_0BGR)) {
         return false;
     }
 
