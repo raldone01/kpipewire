@@ -9,12 +9,14 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <format>
+// >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
+// <<< END WORKAROUND: ffmpeg-libplacebo-queue-flags
 
 #include <QSize>
 
@@ -26,10 +28,12 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
+// >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
 #include <libavutil/version.h>
 #ifdef HAVE_VULKAN
 #include <libavutil/hwcontext_vulkan.h>
 #endif
+// <<< END WORKAROUND: ffmpeg-libplacebo-queue-flags
 }
 
 #include "logging_record.h"
@@ -109,6 +113,10 @@ bool VulkanVideoEncoder::createVulkanContext()
     return false;
 }
 
+// >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
+// Remove once supported distros build FFmpeg 9+ against libplacebo >= API v365
+// (where vf_libplacebo's copy_pl_queue() forwards AVVulkanDeviceContext::queue_flags
+// instead of returning AVERROR(EINVAL) when VK_KHR_internally_synchronized_queues is enabled).
 #if defined(HAVE_VULKAN) && defined(VK_KHR_internally_synchronized_queues) && LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 29, 100)
 namespace {
 
@@ -331,6 +339,7 @@ bool VulkanVideoEncoder::recreateVulkanContextWithoutQueueFlags()
     return false;
 #endif
 }
+// <<< END WORKAROUND: ffmpeg-libplacebo-queue-flags
 
 bool VulkanVideoEncoder::initialize(const QSize &size)
 {
@@ -484,9 +493,11 @@ bool VulkanVideoEncoder::buildFilterGraph(const QSize &size, bool allowQueueFlag
     }
 
     if (ret < 0) {
+        // >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
         if (usingLibplacebo && allowQueueFlagsFallback && ret == AVERROR(EINVAL) && recreateVulkanContextWithoutQueueFlags()) {
             return buildFilterGraph(size, false);
         }
+        // <<< END WORKAROUND: ffmpeg-libplacebo-queue-flags
         qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to init Vulkan conversion filter" << av_err2str(ret);
         return false;
     }

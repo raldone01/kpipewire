@@ -38,7 +38,9 @@ protected:
 
 private:
     bool createVulkanContext();
+    // >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
     bool recreateVulkanContextWithoutQueueFlags();
+    // <<< END WORKAROUND: ffmpeg-libplacebo-queue-flags
     bool buildFilterGraph(const QSize &size, bool allowQueueFlagsFallback);
     bool openCodec(const AVCodec *codec, const QSize &size, bool includeHints);
 
