@@ -38,6 +38,7 @@ find_package(epoxy 1.3 REQUIRED)
 find_package(Libdrm 2.4.62 REQUIRED)
 pkg_check_modules(LIBVA IMPORTED_TARGET libva REQUIRED)
 pkg_check_modules(LIBVA-drm IMPORTED_TARGET libva-drm REQUIRED)
+find_package(Vulkan)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
