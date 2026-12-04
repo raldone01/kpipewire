@@ -38,6 +38,8 @@ protected:
 
 private:
     bool createVulkanContext();
+    bool recreateVulkanContextWithoutQueueFlags();
+    bool buildFilterGraph(const QSize &size, bool allowQueueFlagsFallback);
     bool openCodec(const AVCodec *codec, const QSize &size, bool includeHints);
 
     AVBufferRef *m_vulkanContext = nullptr;

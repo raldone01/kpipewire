@@ -9,7 +9,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <format>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include <QSize>
 
@@ -21,6 +26,10 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/version.h>
+#ifdef HAVE_VULKAN
+#include <libavutil/hwcontext_vulkan.h>
+#endif
 }
 
 #include "logging_record.h"
@@ -100,6 +109,229 @@ bool VulkanVideoEncoder::createVulkanContext()
     return false;
 }
 
+#if defined(HAVE_VULKAN) && defined(VK_KHR_internally_synchronized_queues) && LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 29, 100)
+namespace {
+
+struct CustomVulkanDeviceState {
+    VkInstance instance = VK_NULL_HANDLE;
+    VkDevice device = VK_NULL_HANDLE;
+    VkPhysicalDeviceFeatures2 features2{};
+    VkPhysicalDeviceVulkan11Features features11{};
+    VkPhysicalDeviceVulkan12Features features12{};
+    VkPhysicalDeviceVulkan13Features features13{};
+    std::vector<std::string> instExtStorage;
+    std::vector<const char *> instExts;
+    std::vector<std::string> devExtStorage;
+    std::vector<const char *> devExts;
+
+    ~CustomVulkanDeviceState()
+    {
+        if (device != VK_NULL_HANDLE) {
+            vkDestroyDevice(device, nullptr);
+        }
+        if (instance != VK_NULL_HANDLE) {
+            vkDestroyInstance(instance, nullptr);
+        }
+    }
+};
+
+void freeCustomVulkanDevice(AVHWDeviceContext *ctx)
+{
+    delete static_cast<CustomVulkanDeviceState *>(ctx->user_opaque);
+    ctx->user_opaque = nullptr;
+}
+
+} // namespace
+#endif
+
+bool VulkanVideoEncoder::recreateVulkanContextWithoutQueueFlags()
+{
+#if defined(HAVE_VULKAN) && defined(VK_KHR_internally_synchronized_queues) && LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 29, 100)
+    if (!m_vulkanContext || !m_vulkanContext->data) {
+        return false;
+    }
+
+    auto *srcDevCtx = reinterpret_cast<AVHWDeviceContext *>(m_vulkanContext->data);
+    auto *srcHwctx = static_cast<AVVulkanDeviceContext *>(srcDevCtx->hwctx);
+    if (!srcHwctx || srcHwctx->queue_flags == 0) {
+        return false;
+    }
+
+    // FFmpeg 9+ enables VK_KHR_internally_synchronized_queues (setting queue_flags != 0)
+    // when supported by the driver (e.g. NVIDIA 620+), but libavfilter's vf_libplacebo
+    // built against libplacebo < API v365 rejects queue_flags != 0 with AVERROR(EINVAL).
+    // Clone the Vulkan device without VK_KHR_internally_synchronized_queues so queue_flags == 0.
+    VkPhysicalDeviceIDProperties srcIdProps{};
+    srcIdProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+    VkPhysicalDeviceProperties2 srcProps2{};
+    srcProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+    srcProps2.pNext = &srcIdProps;
+    vkGetPhysicalDeviceProperties2(srcHwctx->phys_dev, &srcProps2);
+
+    auto state = std::make_unique<CustomVulkanDeviceState>();
+
+    for (int i = 0; i < srcHwctx->nb_enabled_inst_extensions; ++i) {
+        if (srcHwctx->enabled_inst_extensions && srcHwctx->enabled_inst_extensions[i]) {
+            state->instExtStorage.emplace_back(srcHwctx->enabled_inst_extensions[i]);
+        }
+    }
+    state->instExts.reserve(state->instExtStorage.size());
+    for (const auto &ext : state->instExtStorage) {
+        state->instExts.push_back(ext.c_str());
+    }
+
+    for (int i = 0; i < srcHwctx->nb_enabled_dev_extensions; ++i) {
+        if (!srcHwctx->enabled_dev_extensions || !srcHwctx->enabled_dev_extensions[i]) {
+            continue;
+        }
+        if (std::strcmp(srcHwctx->enabled_dev_extensions[i], VK_KHR_INTERNALLY_SYNCHRONIZED_QUEUES_EXTENSION_NAME) == 0) {
+            continue;
+        }
+        state->devExtStorage.emplace_back(srcHwctx->enabled_dev_extensions[i]);
+    }
+    state->devExts.reserve(state->devExtStorage.size());
+    for (const auto &ext : state->devExtStorage) {
+        state->devExts.push_back(ext.c_str());
+    }
+
+    VkApplicationInfo appInfo{};
+    appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    appInfo.pApplicationName = "KPipeWire";
+    appInfo.apiVersion = VK_API_VERSION_1_3;
+
+    VkInstanceCreateInfo instInfo{};
+    instInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    instInfo.pApplicationInfo = &appInfo;
+    instInfo.enabledExtensionCount = static_cast<uint32_t>(state->instExts.size());
+    instInfo.ppEnabledExtensionNames = state->instExts.empty() ? nullptr : state->instExts.data();
+
+    if (vkCreateInstance(&instInfo, nullptr, &state->instance) != VK_SUCCESS) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to create fallback VkInstance without queue_flags";
+        return false;
+    }
+
+    uint32_t devCount = 0;
+    if (vkEnumeratePhysicalDevices(state->instance, &devCount, nullptr) != VK_SUCCESS || devCount == 0) {
+        return false;
+    }
+    std::vector<VkPhysicalDevice> physDevs(devCount);
+    if (vkEnumeratePhysicalDevices(state->instance, &devCount, physDevs.data()) != VK_SUCCESS) {
+        return false;
+    }
+
+    VkPhysicalDevice matchedPhysDev = VK_NULL_HANDLE;
+    for (VkPhysicalDevice candidate : physDevs) {
+        VkPhysicalDeviceIDProperties candId{};
+        candId.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+        VkPhysicalDeviceProperties2 candProps{};
+        candProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        candProps.pNext = &candId;
+        vkGetPhysicalDeviceProperties2(candidate, &candProps);
+        if (std::memcmp(candId.deviceUUID, srcIdProps.deviceUUID, VK_UUID_SIZE) == 0) {
+            matchedPhysDev = candidate;
+            break;
+        }
+    }
+    if (matchedPhysDev == VK_NULL_HANDLE) {
+        const int idx = VulkanUtils::instance()->deviceIndex();
+        if (idx >= 0 && static_cast<uint32_t>(idx) < devCount) {
+            matchedPhysDev = physDevs[static_cast<size_t>(idx)];
+        } else {
+            return false;
+        }
+    }
+
+    state->features13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    state->features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    state->features12.pNext = &state->features13;
+    state->features11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+    state->features11.pNext = &state->features12;
+    state->features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    state->features2.pNext = &state->features11;
+    vkGetPhysicalDeviceFeatures2(matchedPhysDev, &state->features2);
+
+    std::map<uint32_t, uint32_t> qfCounts;
+    for (int i = 0; i < srcHwctx->nb_qf; ++i) {
+        if (srcHwctx->qf[i].idx < 0 || srcHwctx->qf[i].num <= 0) {
+            continue;
+        }
+        const auto qIdx = static_cast<uint32_t>(srcHwctx->qf[i].idx);
+        const auto qNum = static_cast<uint32_t>(srcHwctx->qf[i].num);
+        qfCounts[qIdx] = std::max(qfCounts[qIdx], qNum);
+    }
+    if (qfCounts.empty()) {
+        return false;
+    }
+
+    std::vector<std::vector<float>> queuePriorities;
+    std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+    queuePriorities.reserve(qfCounts.size());
+    queueCreateInfos.reserve(qfCounts.size());
+    for (const auto &[qIdx, qNum] : qfCounts) {
+        queuePriorities.emplace_back(qNum, 1.0f);
+        VkDeviceQueueCreateInfo qci{};
+        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        qci.flags = 0;
+        qci.queueFamilyIndex = qIdx;
+        qci.queueCount = qNum;
+        qci.pQueuePriorities = queuePriorities.back().data();
+        queueCreateInfos.push_back(qci);
+    }
+
+    VkDeviceCreateInfo devInfo{};
+    devInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    devInfo.pNext = &state->features2;
+    devInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
+    devInfo.pQueueCreateInfos = queueCreateInfos.data();
+    devInfo.enabledExtensionCount = static_cast<uint32_t>(state->devExts.size());
+    devInfo.ppEnabledExtensionNames = state->devExts.empty() ? nullptr : state->devExts.data();
+
+    if (vkCreateDevice(matchedPhysDev, &devInfo, nullptr, &state->device) != VK_SUCCESS) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to create fallback VkDevice without VK_KHR_internally_synchronized_queues";
+        return false;
+    }
+
+    AVBufferRef *newCtx = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VULKAN);
+    if (!newCtx) {
+        return false;
+    }
+
+    auto *dstDevCtx = reinterpret_cast<AVHWDeviceContext *>(newCtx->data);
+    auto *dstHwctx = static_cast<AVVulkanDeviceContext *>(dstDevCtx->hwctx);
+    dstHwctx->get_proc_addr = vkGetInstanceProcAddr;
+    dstHwctx->inst = state->instance;
+    dstHwctx->phys_dev = matchedPhysDev;
+    dstHwctx->act_dev = state->device;
+    dstHwctx->device_features = state->features2;
+    dstHwctx->enabled_inst_extensions = state->instExts.empty() ? nullptr : state->instExts.data();
+    dstHwctx->nb_enabled_inst_extensions = static_cast<int>(state->instExts.size());
+    dstHwctx->enabled_dev_extensions = state->devExts.empty() ? nullptr : state->devExts.data();
+    dstHwctx->nb_enabled_dev_extensions = static_cast<int>(state->devExts.size());
+    dstHwctx->nb_qf = srcHwctx->nb_qf;
+    for (int i = 0; i < srcHwctx->nb_qf; ++i) {
+        dstHwctx->qf[i] = srcHwctx->qf[i];
+    }
+    dstHwctx->queue_flags = 0;
+
+    dstDevCtx->user_opaque = state.release();
+    dstDevCtx->free = freeCustomVulkanDevice;
+
+    const int initErr = av_hwdevice_ctx_init(newCtx);
+    if (initErr < 0) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to initialize fallback Vulkan AVHWDeviceContext:" << av_err2str(initErr);
+        av_buffer_unref(&newCtx);
+        return false;
+    }
+
+    av_buffer_unref(&m_vulkanContext);
+    m_vulkanContext = newCtx;
+    qCInfo(PIPEWIRERECORD_LOGGING) << "Recreated Vulkan device context without VK_KHR_internally_synchronized_queues (queue_flags=0) for libplacebo compatibility";
+    return true;
+#else
+    return false;
+#endif
+}
+
 bool VulkanVideoEncoder::initialize(const QSize &size)
 {
     if (!hasConversionFilter()) {
@@ -138,6 +370,29 @@ bool VulkanVideoEncoder::initialize(const QSize &size)
     }
     if (!drmOk || !createVulkanContext()) {
         return false;
+    }
+
+    if (!buildFilterGraph(size, true)) {
+        return false;
+    }
+
+    // Try opening with encoding preference tune/usage/content hints first; some Vulkan
+    // Video drivers reject specific VkVideoEncodeUsageInfoKHR combinations, so
+    // retry once without hints if that fails.
+    if (openCodec(codec, size, true)) {
+        return true;
+    }
+
+    qCWarning(PIPEWIRERECORD_LOGGING) << codecName() << "failed with encoding usage/tune hints, retrying with defaults";
+    return openCodec(codec, size, false);
+}
+
+bool VulkanVideoEncoder::buildFilterGraph(const QSize &size, bool allowQueueFlagsFallback)
+{
+    if (m_avFilterGraph) {
+        avfilter_graph_free(&m_avFilterGraph);
+        m_inputFilter = nullptr;
+        m_outputFilter = nullptr;
     }
 
     // Build a Vulkan-based filter graph that hw-maps DRM_PRIME frames to Vulkan
@@ -199,7 +454,9 @@ bool VulkanVideoEncoder::initialize(const QSize &size)
     // Prefer libplacebo when available: it handles RGBx -> NV12 with explicit
     // BT.709 color space and range fully on the Vulkan device.
     AVFilterContext *convertFilter = nullptr;
+    bool usingLibplacebo = false;
     if (const AVFilter *placebo = avfilter_get_by_name("libplacebo")) {
+        usingLibplacebo = true;
         convertFilter = avfilter_graph_alloc_filter(m_avFilterGraph, placebo, "placebo");
         if (!convertFilter) {
             qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to allocate libplacebo filter";
@@ -227,6 +484,9 @@ bool VulkanVideoEncoder::initialize(const QSize &size)
     }
 
     if (ret < 0) {
+        if (usingLibplacebo && allowQueueFlagsFallback && ret == AVERROR(EINVAL) && recreateVulkanContextWithoutQueueFlags()) {
+            return buildFilterGraph(size, false);
+        }
         qCWarning(PIPEWIRERECORD_LOGGING) << "Failed to init Vulkan conversion filter" << av_err2str(ret);
         return false;
     }
@@ -244,15 +504,7 @@ bool VulkanVideoEncoder::initialize(const QSize &size)
         return false;
     }
 
-    // Try opening with encoding preference tune/usage/content hints first; some Vulkan
-    // Video drivers reject specific VkVideoEncodeUsageInfoKHR combinations, so
-    // retry once without hints if that fails.
-    if (openCodec(codec, size, true)) {
-        return true;
-    }
-
-    qCWarning(PIPEWIRERECORD_LOGGING) << codecName() << "failed with encoding usage/tune hints, retrying with defaults";
-    return openCodec(codec, size, false);
+    return true;
 }
 
 bool VulkanVideoEncoder::openCodec(const AVCodec *codec, const QSize &size, bool includeHints)

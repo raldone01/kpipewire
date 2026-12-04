@@ -164,6 +164,10 @@ target_link_libraries(KPipeWireRecord PUBLIC KPipeWire Qt6::QmlIntegration
     PkgConfig::AVCodec PkgConfig::AVUtil PkgConfig::AVFormat PkgConfig::AVFilter PkgConfig::GBM PkgConfig::SWScale
     epoxy::epoxy Libdrm::Libdrm
 )
+if (Vulkan_FOUND)
+    target_compile_definitions(KPipeWireRecord PRIVATE HAVE_VULKAN=1)
+    target_link_libraries(KPipeWireRecord PRIVATE Vulkan::Vulkan)
+endif()
 
 ecm_generate_headers(KPipeWireRecord_HEADERS
   HEADER_NAMES
