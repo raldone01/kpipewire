@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 // SPDX-FileCopyrightText: 2026 Arjen Hiemstra <ahiemstra@heimr.nl>
 
+#include <QImage>
 #include <QScopeGuard>
 #include <QtTest>
 
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -15,7 +17,10 @@ extern "C" {
 #include <libavfilter/avfilter.h>
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
+#include <libavfilter/version.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/imgutils.h>
+#include <libswscale/swscale.h>
 }
 
 #include "encoder_p.h"
@@ -35,6 +40,7 @@ extern "C" {
 using namespace Qt::StringLiterals;
 
 Q_DECLARE_METATYPE(std::optional<VulkanUtils::Profile>)
+Q_DECLARE_METATYPE(AVCodecID)
 
 class TestProduce : public PipeWireProduce
 {
@@ -44,8 +50,21 @@ public:
     {
     }
 
-    void processPacket([[maybe_unused]] AVPacket *packet) override
+    void processPacket(AVPacket *packet) override
     {
+        if (packet && packet->data && packet->size > 0) {
+            m_packets.emplace_back(reinterpret_cast<const char *>(packet->data), packet->size);
+        }
+    }
+
+    void clearPackets()
+    {
+        m_packets.clear();
+    }
+
+    const std::vector<QByteArray> &packets() const
+    {
+        return m_packets;
     }
 
     // Expose the resize state reset and let the test drive the queues it
@@ -62,6 +81,9 @@ public:
     {
         return m_pendingFilterFrames == 0 && m_pendingEncodeFrames == 0;
     }
+
+private:
+    std::vector<QByteArray> m_packets;
 };
 
 // This is a pretty simple smoke test that verifies all the encoders can
@@ -258,81 +280,182 @@ private Q_SLOTS:
         QCOMPARE(av1.percentageToAbsoluteQuality(100), 1);
     }
 
-    void testVulkanGpuFilterGraph()
+    void testVulkanEncodeDecodeRoundtrip_data()
     {
-        if (!avfilter_get_by_name("libplacebo")) {
-            QSKIP("Skipping because libplacebo filter is not available");
+        QTest::addColumn<std::shared_ptr<Encoder>>("encoder");
+        QTest::addColumn<QByteArray>("avcodecEncoder");
+        QTest::addColumn<VulkanUtils::Profile>("vulkanProfile");
+        QTest::addColumn<AVCodecID>("codecId");
+
+        QTest::addRow("h264_vulkan") << std::shared_ptr<Encoder>(new H264VulkanEncoder(Encoder::H264Profile::Main, m_produce.get()))
+                                     << "h264_vulkan"_ba << VulkanUtils::Profile::H264Main << AV_CODEC_ID_H264;
+        QTest::addRow("hevc_vulkan") << std::shared_ptr<Encoder>(new HEVCVulkanEncoder(m_produce.get()))
+                                     << "hevc_vulkan"_ba << VulkanUtils::Profile::HEVCMain << AV_CODEC_ID_HEVC;
+        QTest::addRow("av1_vulkan") << std::shared_ptr<Encoder>(new AV1VulkanEncoder(m_produce.get()))
+                                    << "av1_vulkan"_ba << VulkanUtils::Profile::AV1Main << AV_CODEC_ID_AV1;
+    }
+
+    void testVulkanEncodeDecodeRoundtrip()
+    {
+#if LIBAVFILTER_VERSION_MAJOR < 12
+        QSKIP("Skipping CPU-backed Vulkan roundtrip test on FFmpeg < 9 (requires DMA-BUF input)");
+#else
+        QFETCH(std::shared_ptr<Encoder>, encoder);
+        QFETCH(QByteArray, avcodecEncoder);
+        QFETCH(VulkanUtils::Profile, vulkanProfile);
+        QFETCH(AVCodecID, codecId);
+
+        if (!avcodec_find_encoder_by_name(avcodecEncoder.data())) {
+            QSKIP("Skipping because the Vulkan encoder was not found");
+        }
+        if (!VulkanUtils::instance()->supportsProfile(vulkanProfile)) {
+            QSKIP("Skipping because Vulkan Video encoding is not supported for this profile on this device");
         }
 
-        AVBufferRef *vkDevice = nullptr;
-        if (av_hwdevice_ctx_create(&vkDevice, AV_HWDEVICE_TYPE_VULKAN, "0", nullptr, 0) < 0) {
-            QSKIP("Skipping because no Vulkan device could be opened");
+        constexpr int kSize = 512;
+        constexpr int kHalf = kSize / 2;
+
+        // Build a 4-quadrant RGBA test pattern:
+        //   Top-left:     Red   (235,  20,  20)
+        //   Top-right:    Green ( 20, 235,  20)
+        //   Bottom-left:  Blue  ( 20,  20, 235)
+        //   Bottom-right: White (235, 235, 235)
+        // This catches all-black output, R<->B channel swaps, and U<->V chroma swaps.
+        QImage pattern(kSize, kSize, QImage::Format_RGBA8888_Premultiplied);
+        for (int y = 0; y < kSize; ++y) {
+            auto *row = pattern.scanLine(y);
+            for (int x = 0; x < kSize; ++x) {
+                uint8_t r = 20, g = 20, b = 20;
+                if (y < kHalf && x < kHalf) {
+                    r = 235;
+                } else if (y < kHalf && x >= kHalf) {
+                    g = 235;
+                } else if (y >= kHalf && x < kHalf) {
+                    b = 235;
+                } else {
+                    r = g = b = 235;
+                }
+                row[x * 4 + 0] = r;
+                row[x * 4 + 1] = g;
+                row[x * 4 + 2] = b;
+                row[x * 4 + 3] = 255;
+            }
         }
-        auto vkCleanup = qScopeGuard([&vkDevice] {
-            av_buffer_unref(&vkDevice);
-        });
 
-        AVFilterGraph *graph = avfilter_graph_alloc();
-        QVERIFY(graph != nullptr);
-        auto graphCleanup = qScopeGuard([&graph] {
-            avfilter_graph_free(&graph);
-        });
+        m_produce->clearPackets();
+        encoder->setQuality(90);
+        QVERIFY(encoder->initialize(QSize(kSize, kSize)));
 
-        AVFilterContext *src = nullptr;
-        AVFilterContext *sink = nullptr;
-        QCOMPARE(avfilter_graph_create_filter(&src, avfilter_get_by_name("buffer"), "in", "width=512:height=512:pix_fmt=bgr0:time_base=1/1000", nullptr, graph),
-                 0);
-        QCOMPARE(avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nullptr, nullptr, graph), 0);
-
-        AVFilterContext *upload = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("hwupload"), "upload");
-        QVERIFY(upload != nullptr);
-        upload->hw_device_ctx = av_buffer_ref(vkDevice);
-        QCOMPARE(avfilter_init_str(upload, nullptr), 0);
-
-        AVFilterContext *placebo = avfilter_graph_alloc_filter(graph, avfilter_get_by_name("libplacebo"), "placebo");
-        QVERIFY(placebo != nullptr);
-        placebo->hw_device_ctx = av_buffer_ref(vkDevice);
-        QCOMPARE(avfilter_init_str(placebo, "format=nv12:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=full:peak_detect=false:dithering=none"), 0);
-
-        QCOMPARE(avfilter_link(src, 0, upload, 0), 0);
-        QCOMPARE(avfilter_link(upload, 0, placebo, 0), 0);
-        QCOMPARE(avfilter_link(placebo, 0, sink, 0), 0);
-
-        QCOMPARE(avfilter_graph_config(graph, nullptr), 0);
-
-        AVFrame *inFrame = av_frame_alloc();
-        QVERIFY(inFrame != nullptr);
-        auto inCleanup = qScopeGuard([&inFrame] {
-            av_frame_free(&inFrame);
-        });
-        inFrame->format = AV_PIX_FMT_BGR0;
-        inFrame->width = 512;
-        inFrame->height = 512;
-        inFrame->pts = 0;
-        inFrame->duration = 16;
-        QCOMPARE(av_frame_get_buffer(inFrame, 32), 0);
-        std::memset(inFrame->data[0], 0x40, size_t(inFrame->linesize[0]) * 512);
-
-        QCOMPARE(av_buffersrc_write_frame(src, inFrame), 0);
-
-        AVFrame *outFrame = av_frame_alloc();
-        QVERIFY(outFrame != nullptr);
-        auto outCleanup = qScopeGuard([&outFrame] {
-            av_frame_free(&outFrame);
-        });
-        // libplacebo's pl_queue needs either a subsequent frame or EOF to finalize
-        // frame 0's duration when fps=none; flush with EOF or a second frame.
-        int ret = av_buffersink_get_frame(sink, outFrame);
-        if (ret == AVERROR(EAGAIN)) {
-            inFrame->pts = 16;
-            QCOMPARE(av_buffersrc_write_frame(src, inFrame), 0);
-            ret = av_buffersink_get_frame(sink, outFrame);
+        for (int i = 0; i < 3; ++i) {
+            PipeWireFrame frame;
+            frame.format = SPA_VIDEO_FORMAT_RGBA;
+            frame.presentationTimestamp = std::chrono::milliseconds(i * 33);
+            frame.dataFrame = std::make_shared<PipeWireFrameData>(
+                SPA_VIDEO_FORMAT_RGBA, pattern.bits(), pattern.size(), pattern.bytesPerLine(), nullptr);
+            QVERIFY(encoder->filterFrame(frame));
+            encoder->encodeFrame(10);
+            encoder->receivePacket();
         }
-        QCOMPARE(ret, 0);
-        QCOMPARE(outFrame->format, int(AV_PIX_FMT_VULKAN));
-        QVERIFY(outFrame->hw_frames_ctx != nullptr);
-        auto *hwFrames = reinterpret_cast<AVHWFramesContext *>(outFrame->hw_frames_ctx->data);
-        QCOMPARE(hwFrames->sw_format, AV_PIX_FMT_NV12);
+        encoder->finish();
+        encoder->receivePacket();
+
+        const auto &packets = m_produce->packets();
+        QVERIFY2(!packets.empty(), "Vulkan encoder produced no packets");
+
+        const AVCodec *decoder = avcodec_find_decoder(codecId);
+        if (!decoder) {
+            QSKIP("Encoded packets produced, but no FFmpeg decoder is available for this codec to verify pixels");
+        }
+
+        AVCodecContext *decCtx = avcodec_alloc_context3(decoder);
+        QVERIFY(decCtx != nullptr);
+        auto decCleanup = qScopeGuard([&decCtx] {
+            avcodec_free_context(&decCtx);
+        });
+        if (const AVCodecContext *encCtx = encoder->avCodecContext(); encCtx && encCtx->extradata && encCtx->extradata_size > 0) {
+            decCtx->extradata = static_cast<uint8_t *>(av_mallocz(size_t(encCtx->extradata_size) + AV_INPUT_BUFFER_PADDING_SIZE));
+            QVERIFY(decCtx->extradata != nullptr);
+            std::memcpy(decCtx->extradata, encCtx->extradata, size_t(encCtx->extradata_size));
+            decCtx->extradata_size = encCtx->extradata_size;
+        }
+        QCOMPARE(avcodec_open2(decCtx, decoder, nullptr), 0);
+
+        AVFrame *decFrame = av_frame_alloc();
+        AVPacket *pkt = av_packet_alloc();
+        QVERIFY(decFrame != nullptr && pkt != nullptr);
+        auto frameCleanup = qScopeGuard([&decFrame, &pkt] {
+            av_frame_free(&decFrame);
+            av_packet_free(&pkt);
+        });
+
+        bool gotDecodedFrame = false;
+        auto drainDecoder = [&]() {
+            while (avcodec_receive_frame(decCtx, decFrame) == 0) {
+                gotDecodedFrame = true;
+                break;
+            }
+        };
+
+        for (const QByteArray &raw : packets) {
+            av_packet_unref(pkt);
+            QCOMPARE(av_new_packet(pkt, int(raw.size())), 0);
+            std::memcpy(pkt->data, raw.constData(), size_t(raw.size()));
+            const int sendRet = avcodec_send_packet(decCtx, pkt);
+            QVERIFY2(sendRet >= 0 || sendRet == AVERROR(EAGAIN), av_err2str(sendRet));
+            drainDecoder();
+            if (gotDecodedFrame) {
+                break;
+            }
+        }
+        if (!gotDecodedFrame) {
+            avcodec_send_packet(decCtx, nullptr);
+            drainDecoder();
+        }
+
+        QVERIFY2(gotDecodedFrame, "Decoder failed to produce a frame from Vulkan-encoded packets");
+        QCOMPARE(decFrame->width, kSize);
+        QCOMPARE(decFrame->height, kSize);
+
+        // Convert decoded YUV frame to RGBA for pixel verification.
+        QImage decoded(kSize, kSize, QImage::Format_RGBA8888_Premultiplied);
+        SwsContext *sws = sws_getContext(
+            decFrame->width, decFrame->height, static_cast<AVPixelFormat>(decFrame->format),
+            kSize, kSize, AV_PIX_FMT_RGBA,
+            SWS_BILINEAR, nullptr, nullptr, nullptr);
+        QVERIFY(sws != nullptr);
+        auto swsCleanup = qScopeGuard([&sws] {
+            sws_freeContext(sws);
+        });
+        const int srcColorspace = (decFrame->colorspace == AVCOL_SPC_BT709 || decFrame->colorspace == AVCOL_SPC_UNSPECIFIED)
+            ? SWS_CS_ITU709
+            : SWS_CS_DEFAULT;
+        const int srcRange = (decFrame->color_range == AVCOL_RANGE_JPEG) ? 1 : 0;
+        sws_setColorspaceDetails(sws,
+                                 sws_getCoefficients(srcColorspace), srcRange,
+                                 sws_getCoefficients(SWS_CS_ITU709), 1,
+                                 0, 1 << 16, 1 << 16);
+
+        uint8_t *dstData[4] = {decoded.bits(), nullptr, nullptr, nullptr};
+        int dstLinesize[4] = {int(decoded.bytesPerLine()), 0, 0, 0};
+        QCOMPARE(sws_scale(sws, decFrame->data, decFrame->linesize, 0, decFrame->height, dstData, dstLinesize), kSize);
+
+        auto checkQuadrant = [&](int x, int y, const char *label, bool wantR, bool wantG, bool wantB) {
+            const uint8_t *px = decoded.constScanLine(y) + x * 4;
+            const int r = px[0], g = px[1], b = px[2];
+            const bool ok = (wantR ? r > 180 : r < 80)
+                && (wantG ? g > 180 : g < 80)
+                && (wantB ? b > 180 : b < 80);
+            const QByteArray msg = QStringLiteral("%1 quadrant at (%2,%3) decoded as RGB(%4,%5,%6)")
+                                       .arg(QLatin1String(label)).arg(x).arg(y).arg(r).arg(g).arg(b)
+                                       .toUtf8();
+            QVERIFY2(ok, msg.constData());
+        };
+
+        checkQuadrant(kHalf / 2, kHalf / 2, "Red (top-left)", true, false, false);
+        checkQuadrant(kHalf + kHalf / 2, kHalf / 2, "Green (top-right)", false, true, false);
+        checkQuadrant(kHalf / 2, kHalf + kHalf / 2, "Blue (bottom-left)", false, false, true);
+        checkQuadrant(kHalf + kHalf / 2, kHalf + kHalf / 2, "White (bottom-right)", true, true, true);
+#endif
     }
 
 private:

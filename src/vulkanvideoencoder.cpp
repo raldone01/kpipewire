@@ -315,7 +315,12 @@ bool VulkanVideoEncoder::buildFilterGraph(const QSize &size)
 #if LIBAVFILTER_VERSION_MAJOR >= 12
 bool VulkanVideoEncoder::filterFrame(const PipeWireFrame &frame)
 {
-    const QSize size = m_produce->m_stream->size();
+    const QSize size = (m_produce && m_produce->m_stream)
+        ? m_produce->m_stream->size()
+        : (m_avCodecContext ? QSize(m_avCodecContext->width, m_avCodecContext->height) : QSize());
+    if (size.isEmpty()) {
+        return false;
+    }
 
     QImage image;
     if (frame.dmabuf) {
