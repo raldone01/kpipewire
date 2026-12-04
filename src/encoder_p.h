@@ -120,6 +120,7 @@ protected:
     }
     using UniqueAVDictionary = std::unique_ptr<AVDictionary, decltype(&uniqueAVDictionaryDeleter)>;
     virtual UniqueAVDictionary buildEncodingOptions();
+    virtual void handleFilterError(int err);
     void maybeLogOptions(const UniqueAVDictionary &options);
 
     PipeWireProduce *m_produce;
@@ -235,7 +236,12 @@ protected:
      * see the true default values.
      */
     virtual int percentageToAbsoluteQuality(std::optional<quint8> quality) = 0;
+    void handleFilterError(int err) override;
 
     AVBufferRef *m_drmContext = nullptr;
     AVBufferRef *m_drmFramesContext = nullptr;
+    spa_video_format m_lastDmaBufSpaFormat = SPA_VIDEO_FORMAT_UNKNOWN;
+    uint32_t m_lastDmaBufDrmFormat = 0;
+    uint64_t m_lastDmaBufModifier = 0;
+    uint64_t m_lastRenegotiatedModifier = UINT64_MAX;
 };

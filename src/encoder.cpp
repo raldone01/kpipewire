@@ -8,7 +8,9 @@
 
 #include "encoder_p.h"
 
+#include <algorithm>
 #include <mutex>
+#include <unistd.h>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -94,6 +96,7 @@ std::pair<int, int> Encoder::encodeFrame(int maximumFrames)
         if (auto result = av_buffersink_get_frame(m_outputFilter, frame); result < 0) {
             if (result != AVERROR_EOF && result != AVERROR(EAGAIN)) {
                 qCWarning(PIPEWIRERECORD_LOGGING) << "Failed receiving filtered frame:" << av_err2str(result);
+                handleFilterError(result);
             }
             break;
         }
@@ -212,6 +215,11 @@ Encoder::UniqueAVDictionary Encoder::buildEncodingOptions()
     UniqueAVDictionary options(nullptr, Encoder::uniqueAVDictionaryDeleter);
     av_dict_set_int(std::out_ptr(options), "threads", qMin(16, QThread::idealThreadCount()), 0);
     return options;
+}
+
+void Encoder::handleFilterError(int err)
+{
+    Q_UNUSED(err);
 }
 
 void Encoder::maybeLogOptions(const UniqueAVDictionary &options)
@@ -418,7 +426,15 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
     frameDesc->nb_objects = 1;
     frameDesc->objects[0].fd = attribs.planes[0].fd;
     frameDesc->objects[0].format_modifier = attribs.modifier;
-    frameDesc->objects[0].size = attribs.width * attribs.height * 4;
+    const off_t fdSize = lseek(attribs.planes[0].fd, 0, SEEK_END);
+    const size_t fallbackSize = std::max<size_t>(
+        static_cast<size_t>(attribs.width) * static_cast<size_t>(attribs.height) * 4,
+        static_cast<size_t>(attribs.planes[0].stride) * static_cast<size_t>(attribs.height));
+    frameDesc->objects[0].size = (fdSize > 0) ? static_cast<size_t>(fdSize) : fallbackSize;
+
+    m_lastDmaBufSpaFormat = frame.format;
+    m_lastDmaBufDrmFormat = attribs.format;
+    m_lastDmaBufModifier = attribs.modifier;
 
     drmFrame->data[0] = reinterpret_cast<uint8_t *>(frameDesc);
     drmFrame->buf[0] = av_buffer_create(reinterpret_cast<uint8_t *>(frameDesc), sizeof(*frameDesc), av_buffer_default_free, nullptr, 0);
@@ -435,6 +451,17 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
 
     av_frame_free(&drmFrame);
     return true;
+}
+
+void HardwareEncoder::handleFilterError(int err)
+{
+    Q_UNUSED(err);
+    if (m_lastDmaBufSpaFormat != SPA_VIDEO_FORMAT_UNKNOWN && m_lastDmaBufModifier != m_lastRenegotiatedModifier) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "DMA-BUF filter failed for drm_fourcc" << Qt::hex << m_lastDmaBufDrmFormat
+                                          << "modifier" << m_lastDmaBufModifier << "- requesting modifier renegotiation";
+        m_lastRenegotiatedModifier = m_lastDmaBufModifier;
+        m_produce->m_stream->renegotiateModifierFailed(m_lastDmaBufSpaFormat, m_lastDmaBufModifier);
+    }
 }
 
 QByteArray HardwareEncoder::checkVaapi(const QSize &size)
