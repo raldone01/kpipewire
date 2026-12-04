@@ -33,6 +33,7 @@ extern "C" {
 #include "libx264encoder_p.h"
 #include "pipewirebaseencodedstream.h"
 #include "pipewireproduce_p.h"
+#include "pwhelpers.h"
 #include "vaapiutils_p.h"
 #include "vulkanutils_p.h"
 #include "vulkanvideoencoder_p.h"
@@ -351,7 +352,7 @@ private Q_SLOTS:
             frame.format = SPA_VIDEO_FORMAT_RGBA;
             frame.presentationTimestamp = std::chrono::milliseconds(i * 33);
             frame.dataFrame = std::make_shared<PipeWireFrameData>(
-                SPA_VIDEO_FORMAT_RGBA, pattern.bits(), pattern.size(), pattern.bytesPerLine(), nullptr);
+                SPA_VIDEO_FORMAT_RGBA, pattern.bits(), pattern.size(), pattern.bytesPerLine(), new PipeWireFrameCleanupFunction([] {}));
             QVERIFY(encoder->filterFrame(frame));
             encoder->encodeFrame(10);
             encoder->receivePacket();
