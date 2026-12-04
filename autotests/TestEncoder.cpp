@@ -276,9 +276,12 @@ private Q_SLOTS:
 
         AV1VulkanEncoder av1(m_produce.get());
         QCOMPARE(av1.percentageToAbsoluteQuality(std::nullopt), -1);
-        QCOMPARE(av1.percentageToAbsoluteQuality(0), 255);
-        QCOMPARE(av1.percentageToAbsoluteQuality(50), 128);
+        // >>> BEGIN WORKAROUND: ffmpeg-av1-vulkan-nvidia-qp26
+        // Ideally 255 (0%), 128 (50%), 1 (100%) once av1_vulkan qp >= 26 is fixed upstream.
+        QCOMPARE(av1.percentageToAbsoluteQuality(0), 25);
+        QCOMPARE(av1.percentageToAbsoluteQuality(50), 13);
         QCOMPARE(av1.percentageToAbsoluteQuality(100), 1);
+        // <<< END WORKAROUND: ffmpeg-av1-vulkan-nvidia-qp26
     }
 
     void testVulkanEncodeDecodeRoundtrip_data()
