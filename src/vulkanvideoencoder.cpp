@@ -393,7 +393,18 @@ bool VulkanVideoEncoder::initialize(const QSize &size)
     }
 
     qCWarning(PIPEWIRERECORD_LOGGING) << codecName() << "failed with encoding usage/tune hints, retrying with defaults";
-    return openCodec(codec, size, false);
+    if (openCodec(codec, size, false)) {
+        return true;
+    }
+
+    if (fallbackToAlternativeProfile()) {
+        if (openCodec(codec, size, true)) {
+            return true;
+        }
+        return openCodec(codec, size, false);
+    }
+
+    return false;
 }
 
 bool VulkanVideoEncoder::buildFilterGraph(const QSize &size, bool allowQueueFlagsFallback)
@@ -625,6 +636,11 @@ Encoder::UniqueAVDictionary VulkanVideoEncoder::buildVulkanEncodingOptions(bool 
     return options;
 }
 
+bool VulkanVideoEncoder::fallbackToAlternativeProfile()
+{
+    return false;
+}
+
 H264VulkanEncoder::H264VulkanEncoder(H264Profile profile, PipeWireProduce *produce)
     : VulkanVideoEncoder(produce)
     , m_profile(profile)
@@ -685,6 +701,16 @@ Encoder::UniqueAVDictionary H264VulkanEncoder::buildVulkanEncodingOptions(bool i
         av_dict_set(std::inout_ptr(options), "coder", "vlc", 0);
     }
     return options;
+}
+
+bool H264VulkanEncoder::fallbackToAlternativeProfile()
+{
+    if (m_profile == H264Profile::Baseline) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "h264_vulkan failed with Constrained Baseline profile, falling back to Main profile";
+        m_profile = H264Profile::Main;
+        return true;
+    }
+    return false;
 }
 
 HEVCVulkanEncoder::HEVCVulkanEncoder(PipeWireProduce *produce)

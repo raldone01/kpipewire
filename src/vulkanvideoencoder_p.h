@@ -33,8 +33,9 @@ protected:
     virtual int codecProfile() const = 0;
     virtual int defaultQuality() const = 0;
 
-    UniqueAVDictionary buildEncodingOptions() override;
+    virtual UniqueAVDictionary buildEncodingOptions() override;
     virtual UniqueAVDictionary buildVulkanEncodingOptions(bool includeHints);
+    virtual bool fallbackToAlternativeProfile();
 
 private:
     bool createVulkanContext();
@@ -63,6 +64,7 @@ protected:
     int codecProfile() const override;
     int defaultQuality() const override;
     UniqueAVDictionary buildVulkanEncodingOptions(bool includeHints) override;
+    bool fallbackToAlternativeProfile() override;
 
 private:
     H264Profile m_profile = H264Profile::Main;
