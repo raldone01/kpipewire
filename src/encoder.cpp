@@ -392,6 +392,9 @@ bool HardwareEncoder::filterFrame(const PipeWireFrame &frame)
     drmFrame->format = AV_PIX_FMT_DRM_PRIME;
     drmFrame->width = attribs.width;
     drmFrame->height = attribs.height;
+    if (m_drmFramesContext) {
+        drmFrame->hw_frames_ctx = av_buffer_ref(m_drmFramesContext);
+    }
     if (m_quality) {
         drmFrame->quality = percentageToFrameQuality(m_quality.value());
     }
