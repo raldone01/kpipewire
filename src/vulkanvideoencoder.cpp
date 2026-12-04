@@ -618,8 +618,10 @@ int AV1VulkanEncoder::defaultQuality() const
     // >>> BEGIN WORKAROUND: ffmpeg-av1-vulkan-nvidia-qp26
     // Ideally 128 (mid-range on AV1's 0..255 q_idx scale).
     // Capped at 25 because FFmpeg's av1_vulkan on NVIDIA RTX 5060 Ti (driver 620.73.04,
-    // FFmpeg 9.0.2) emits corrupt/undecodable AV1 frame headers for qp >= 26 (q_idx_idr >= 21).
-    // Remove once the upstream FFmpeg/NVIDIA av1_vulkan bug is fixed.
+    // FFmpeg 9.0.2) emits corrupt/undecodable AV1 frame headers for most qp >= 26
+    // (only scattered content-dependent values above 25 decode cleanly, whereas 1..25
+    // is the only contiguous reliable range). This trades higher bitrate for valid
+    // bitstreams until the upstream FFmpeg/NVIDIA av1_vulkan bug is fixed.
     return 25;
     // <<< END WORKAROUND: ffmpeg-av1-vulkan-nvidia-qp26
 }
@@ -633,8 +635,10 @@ int AV1VulkanEncoder::percentageToAbsoluteQuality(std::optional<quint8> quality)
     // AV1 quantizer index (q_idx) range is 0..255; clamp to 1..255.
     // >>> BEGIN WORKAROUND: ffmpeg-av1-vulkan-nvidia-qp26
     // Ideally: std::clamp(static_cast<int>(std::lround(255.0 - (quality.value() / 100.0) * 254.0)), 1, 255);
-    // Capped at 25 because FFmpeg's av1_vulkan on NVIDIA RTX 5060 Ti emits corrupt AV1
-    // frame headers for qp >= 26 (q_idx_idr >= 21). Remove once fixed upstream.
+    // Capped to the contiguous reliable range 1..25 because FFmpeg's av1_vulkan on NVIDIA
+    // RTX 5060 Ti emits corrupt AV1 frame headers for most qp >= 26 (scattered higher values
+    // like 106/156 are likely payload-size/alignment dependent and unsafe across arbitrary frames).
+    // Remove once fixed upstream.
     return std::clamp(static_cast<int>(std::lround(25.0 - (quality.value() / 100.0) * 24.0)), 1, 25);
     // <<< END WORKAROUND: ffmpeg-av1-vulkan-nvidia-qp26
 }
