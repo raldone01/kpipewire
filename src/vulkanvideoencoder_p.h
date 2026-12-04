@@ -10,11 +10,22 @@
 #include "encoder_p.h"
 #include "vulkanutils_p.h"
 
+extern "C" {
+#include <libavfilter/version.h>
+}
+
+// >>> BEGIN WORKAROUND: ffmpeg9-scale-vulkan-rgb-to-nv12
+#if LIBAVFILTER_VERSION_MAJOR >= 12
+#include "dmabufhandler.h"
+#endif
+// <<< END WORKAROUND: ffmpeg9-scale-vulkan-rgb-to-nv12
+
 /**
  * Base class for hardware encoders that use FFmpeg's Vulkan Video backends.
  *
- * Imports DMA-BUF frames via DRM_PRIME and uses a Vulkan filter graph
- * (hwmap + libplacebo/scale_vulkan) to keep color conversion zero-copy on the GPU.
+ * Uses a Vulkan filter graph (hwmap + scale_vulkan on FFmpeg < 9, or
+ * swscale + hwupload workaround on FFmpeg >= 9) to feed NV12 Vulkan frames
+ * to the hardware Vulkan Video encoder.
  */
 class VulkanVideoEncoder : public HardwareEncoder
 {
@@ -26,6 +37,11 @@ public:
 
     bool initialize(const QSize &size) override;
     void setQuality(std::optional<quint8> quality) override;
+    // >>> BEGIN WORKAROUND: ffmpeg9-scale-vulkan-rgb-to-nv12
+#if LIBAVFILTER_VERSION_MAJOR >= 12
+    bool filterFrame(const PipeWireFrame &frame) override;
+#endif
+    // <<< END WORKAROUND: ffmpeg9-scale-vulkan-rgb-to-nv12
 
 protected:
     virtual const char *codecName() const = 0;
@@ -39,13 +55,15 @@ protected:
 
 private:
     bool createVulkanContext();
-    // >>> BEGIN WORKAROUND: ffmpeg-libplacebo-queue-flags
-    bool recreateVulkanContextWithoutQueueFlags();
-    // <<< END WORKAROUND: ffmpeg-libplacebo-queue-flags
-    bool buildFilterGraph(const QSize &size, bool allowQueueFlagsFallback);
+    bool buildFilterGraph(const QSize &size);
     bool openCodec(const AVCodec *codec, const QSize &size, bool includeHints);
 
     AVBufferRef *m_vulkanContext = nullptr;
+    // >>> BEGIN WORKAROUND: ffmpeg9-scale-vulkan-rgb-to-nv12
+#if LIBAVFILTER_VERSION_MAJOR >= 12
+    DmaBufHandler m_dmaBufHandler;
+#endif
+    // <<< END WORKAROUND: ffmpeg9-scale-vulkan-rgb-to-nv12
 };
 
 /**
