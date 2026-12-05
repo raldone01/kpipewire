@@ -29,6 +29,7 @@
 #include "libwebpencoder_p.h"
 #include "libx264encoder_p.h"
 #include "pipewireaudiosourcestream_p.h"
+#include "vulkanvideoencoder_p.h"
 
 #include "logging_frame_statistics.h"
 #if defined(Q_OS_OPENBSD)
@@ -843,6 +844,13 @@ std::unique_ptr<Encoder> PipeWireProduce::makeEncoder()
             }
         }
 
+        if (forcedEncoder.isNull() || forcedEncoder == u"h264_vulkan") {
+            auto encoder = std::make_unique<H264VulkanEncoder>(profile, this);
+            if (setupEncoder(encoder.get(), size)) {
+                return encoder;
+            }
+        }
+
         if (forcedEncoder.isNull() || forcedEncoder == u"libx264") {
             auto encoder = std::make_unique<LibX264Encoder>(profile, this);
             if (setupEncoder(encoder.get(), size)) {
@@ -907,7 +915,13 @@ bool PipeWireProduce::setupEncoder(Encoder *encoder, const QSize &size)
     encoder->setQuality(m_quality);
     encoder->setEncodingPreference(m_encodingPreference);
     encoder->setColorRange(m_colorRange);
-    return encoder->initialize(size);
+    if (!encoder->initialize(size)) {
+        return false;
+    }
+    if (const auto *codecCtx = encoder->avCodecContext(); codecCtx && codecCtx->codec) {
+        qCInfo(PIPEWIRERECORD_LOGGING) << "Using video encoder" << codecCtx->codec->name << "at" << size;
+    }
+    return true;
 }
 
 #include "moc_pipewireproduce_p.cpp"

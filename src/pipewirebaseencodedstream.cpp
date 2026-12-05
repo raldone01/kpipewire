@@ -21,6 +21,8 @@ extern "C" {
 
 #include "pipewireproduce_p.h"
 #include "vaapiutils_p.h"
+#include "vulkanutils_p.h"
+#include "vulkanvideoencoder_p.h"
 
 struct PipeWireEncodedStreamPrivate {
     uint m_nodeId = 0;
@@ -348,15 +350,16 @@ PipeWireBaseEncodedStream::Encoder PipeWireBaseEncodedStream::encoder() const
 QList<PipeWireBaseEncodedStream::Encoder> PipeWireBaseEncodedStream::suggestedEncoders() const
 {
     auto vaapi = VaapiUtils::instance();
+    auto vulkan = VulkanUtils::instance();
+    const bool vulkanSupported = VulkanVideoEncoder::isSupported();
 
     QList<PipeWireBaseEncodedStream::Encoder> ret = {PipeWireBaseEncodedStream::VP8,
                                                      PipeWireBaseEncodedStream::VP9,
                                                      PipeWireBaseEncodedStream::H264Main,
                                                      PipeWireBaseEncodedStream::H264Baseline,
                                                      PipeWireBaseEncodedStream::WebP,
-                                                     PipeWireBaseEncodedStream::Gif,
-                                                    };
-    auto removeUnavailableEncoders = [&vaapi](const PipeWireBaseEncodedStream::Encoder &encoder) {
+                                                     PipeWireBaseEncodedStream::Gif};
+    auto removeUnavailableEncoders = [&vaapi, &vulkan, vulkanSupported](const PipeWireBaseEncodedStream::Encoder &encoder) {
         switch (encoder) {
         case PipeWireBaseEncodedStream::VP8:
             if (vaapi->supportsProfile(VAProfileVP8Version0_3) && avcodec_find_encoder_by_name("vp8_vaapi")) {
@@ -367,13 +370,17 @@ QList<PipeWireBaseEncodedStream::Encoder> PipeWireBaseEncodedStream::suggestedEn
         case PipeWireBaseEncodedStream::VP9:
             return !avcodec_find_encoder_by_name("libvpx-vp9");
         case PipeWireBaseEncodedStream::H264Main:
-        case PipeWireBaseEncodedStream::H264Baseline:
-            if (vaapi->supportsProfile(encoder == PipeWireBaseEncodedStream::H264Main ? VAProfileH264Main : VAProfileH264ConstrainedBaseline)
-                && avcodec_find_encoder_by_name("h264_vaapi")) {
+        case PipeWireBaseEncodedStream::H264Baseline: {
+            const bool isMain = encoder == PipeWireBaseEncodedStream::H264Main;
+            if (vaapi->supportsProfile(isMain ? VAProfileH264Main : VAProfileH264ConstrainedBaseline) && avcodec_find_encoder_by_name("h264_vaapi")) {
                 return false;
-            } else {
-                return !(avcodec_find_encoder_by_name("libx264") || avcodec_find_encoder_by_name("libopenh264"));
             }
+            if (vulkanSupported && vulkan->supportsProfile(isMain ? VulkanUtils::Profile::H264Main : VulkanUtils::Profile::H264Baseline)
+                && avcodec_find_encoder_by_name("h264_vulkan")) {
+                return false;
+            }
+            return !(avcodec_find_encoder_by_name("libx264") || avcodec_find_encoder_by_name("libopenh264"));
+        }
         case PipeWireBaseEncodedStream::WebP:
             return !avcodec_find_encoder_by_name("libwebp");
         case PipeWireBaseEncodedStream::Gif:

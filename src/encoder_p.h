@@ -14,6 +14,7 @@
 
 #include "dmabufhandler.h"
 #include "pipewireproduce_p.h"
+#include "vulkanutils_p.h"
 
 extern "C" {
 #include "libavcodec/avcodec.h"

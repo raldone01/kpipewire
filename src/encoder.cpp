@@ -27,6 +27,8 @@ extern "C" {
 #include <libdrm/drm_fourcc.h>
 
 #include "vaapiutils_p.h"
+#include "vulkanutils_p.h"
+#include "vulkanvideoencoder_p.h"
 
 #include "logging_record.h"
 
@@ -181,7 +183,18 @@ void Encoder::setQuality(std::optional<quint8> quality)
 
 bool Encoder::supportsHardwareEncoding()
 {
-    return !VaapiUtils::instance()->devicePath().isEmpty();
+    if (!VaapiUtils::instance()->devicePath().isEmpty()) {
+        return true;
+    }
+
+    const auto vulkan = VulkanUtils::instance();
+    if (!vulkan->supportsAnyVideoEncode() || !VulkanVideoEncoder::isSupported()) {
+        return false;
+    }
+
+    return (vulkan->supportsProfile(VulkanUtils::Profile::H264Main) || vulkan->supportsProfile(VulkanUtils::Profile::H264Baseline)
+            || vulkan->supportsProfile(VulkanUtils::Profile::H264High))
+        && avcodec_find_encoder_by_name("h264_vulkan");
 }
 
 void Encoder::setEncodingPreference(PipeWireBaseEncodedStream::EncodingPreference preference)
@@ -427,19 +440,42 @@ QByteArray HardwareEncoder::checkVaapi(const QSize &size)
 {
     auto utils = VaapiUtils::instance();
     if (utils->devicePath().isEmpty()) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Hardware encoding is not supported on this device.";
+        qCDebug(PIPEWIRERECORD_LOGGING) << "VAAPI hardware encoding is not supported on this device";
         return QByteArray{};
     }
 
     auto minSize = utils->minimumSize();
     if (size.width() < minSize.width() || size.height() < minSize.height()) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "less than minimum supported hardware size" << minSize;
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "is smaller than minimum supported VAAPI size" << minSize;
         return QByteArray{};
     }
 
     auto maxSize = utils->maximumSize();
     if (size.width() > maxSize.width() || size.height() > maxSize.height()) {
-        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "exceeds maximum supported hardware size" << maxSize;
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "exceeds maximum supported VAAPI size" << maxSize;
+        return QByteArray{};
+    }
+
+    return utils->devicePath();
+}
+
+QByteArray HardwareEncoder::checkVulkan(VulkanUtils::Profile profile, const QSize &size)
+{
+    auto utils = VulkanUtils::instance();
+    if (utils->devicePath().isEmpty() || !utils->supportsProfile(profile)) {
+        qCDebug(PIPEWIRERECORD_LOGGING) << "Vulkan Video encoding is not supported for the requested profile on this device";
+        return QByteArray{};
+    }
+
+    const auto minSize = utils->minimumSize(profile);
+    if (size.width() < minSize.width() || size.height() < minSize.height()) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "is smaller than minimum supported Vulkan Video size" << minSize;
+        return QByteArray{};
+    }
+
+    const auto maxSize = utils->maximumSize(profile);
+    if (size.width() > maxSize.width() || size.height() > maxSize.height()) {
+        qCWarning(PIPEWIRERECORD_LOGGING) << "Requested size" << size << "exceeds maximum supported Vulkan Video size" << maxSize;
         return QByteArray{};
     }
 

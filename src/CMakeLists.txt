@@ -152,6 +152,7 @@ add_library(KPipeWireRecord ${kpipewirerecord_SRCS}
                             libopusencoder.cpp
                             gifencoder.cpp
                             h264vaapiencoder.cpp
+                            vulkanvideoencoder.cpp
                             libx264encoder.cpp
                             libopenh264encoder.cpp
                             libvpxencoder.cpp
