@@ -42,6 +42,7 @@ public:
         WebP,
         Gif,
         HEVC,
+        AV1,
     };
     Q_ENUM(Encoder)
 

@@ -34,6 +34,10 @@ extern "C" {
 #define AV_PROFILE_HEVC_MAIN FF_PROFILE_HEVC_MAIN
 #endif
 
+#ifndef AV_PROFILE_AV1_MAIN // ffmpeg before 8.0
+#define AV_PROFILE_AV1_MAIN FF_PROFILE_AV1_MAIN
+#endif
+
 using namespace std::string_literals;
 
 namespace
@@ -468,4 +472,34 @@ int HEVCVulkanEncoder::defaultQuality() const
 int HEVCVulkanEncoder::percentageToAbsoluteQuality(std::optional<quint8> quality)
 {
     return mapQualityPercentageToQp(quality, 51);
+}
+
+AV1VulkanEncoder::AV1VulkanEncoder(PipeWireProduce *produce)
+    : VulkanVideoEncoder(produce)
+{
+}
+
+const char *AV1VulkanEncoder::codecName() const
+{
+    return "av1_vulkan";
+}
+
+VulkanUtils::Profile AV1VulkanEncoder::vulkanProfile() const
+{
+    return VulkanUtils::Profile::AV1Main;
+}
+
+int AV1VulkanEncoder::codecProfile() const
+{
+    return AV_PROFILE_AV1_MAIN;
+}
+
+int AV1VulkanEncoder::defaultQuality() const
+{
+    return 128;
+}
+
+int AV1VulkanEncoder::percentageToAbsoluteQuality(std::optional<quint8> quality)
+{
+    return mapQualityPercentageToQp(quality, 255);
 }

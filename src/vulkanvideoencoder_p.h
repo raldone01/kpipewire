@@ -81,3 +81,20 @@ protected:
     int codecProfile() const override;
     int defaultQuality() const override;
 };
+
+/**
+ * A hardware encoder that uses Vulkan Video to encode to AV1.
+ */
+class AV1VulkanEncoder : public VulkanVideoEncoder
+{
+public:
+    AV1VulkanEncoder(PipeWireProduce *produce);
+
+    const char *codecName() const override;
+    VulkanUtils::Profile vulkanProfile() const override;
+    int percentageToAbsoluteQuality(std::optional<quint8> quality) override;
+
+protected:
+    int codecProfile() const override;
+    int defaultQuality() const override;
+};

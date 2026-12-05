@@ -99,6 +99,8 @@ void createStream(int nodeId, std::optional<int> fd = {})
                 enc = PipeWireBaseEncodedStream::H264Baseline;
             } else if (s_encoder.value() == QByteArray("HEVC")) {
                 enc = PipeWireBaseEncodedStream::HEVC;
+            } else if (s_encoder.value() == QByteArray("AV1")) {
+                enc = PipeWireBaseEncodedStream::AV1;
             } else if (s_encoder.value() == QByteArray("VP8")) {
                 enc = PipeWireBaseEncodedStream::VP8;
             } else if (s_encoder.value() == QByteArray("VP9")) {
