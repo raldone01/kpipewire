@@ -357,6 +357,7 @@ QList<PipeWireBaseEncodedStream::Encoder> PipeWireBaseEncodedStream::suggestedEn
                                                      PipeWireBaseEncodedStream::VP9,
                                                      PipeWireBaseEncodedStream::H264Main,
                                                      PipeWireBaseEncodedStream::H264Baseline,
+                                                     PipeWireBaseEncodedStream::HEVC,
                                                      PipeWireBaseEncodedStream::WebP,
                                                      PipeWireBaseEncodedStream::Gif};
     auto removeUnavailableEncoders = [&vaapi, &vulkan, vulkanSupported](const PipeWireBaseEncodedStream::Encoder &encoder) {
@@ -381,6 +382,8 @@ QList<PipeWireBaseEncodedStream::Encoder> PipeWireBaseEncodedStream::suggestedEn
             }
             return !(avcodec_find_encoder_by_name("libx264") || avcodec_find_encoder_by_name("libopenh264"));
         }
+        case PipeWireBaseEncodedStream::HEVC:
+            return !(vulkanSupported && vulkan->supportsProfile(VulkanUtils::Profile::HEVCMain) && avcodec_find_encoder_by_name("hevc_vulkan"));
         case PipeWireBaseEncodedStream::WebP:
             return !avcodec_find_encoder_by_name("libwebp");
         case PipeWireBaseEncodedStream::Gif:

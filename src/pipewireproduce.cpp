@@ -867,6 +867,15 @@ std::unique_ptr<Encoder> PipeWireProduce::makeEncoder()
         }
         break;
     }
+    case PipeWireBaseEncodedStream::HEVC: {
+        if (forcedEncoder.isNull() || forcedEncoder == u"hevc_vulkan") {
+            auto encoder = std::make_unique<HEVCVulkanEncoder>(this);
+            if (setupEncoder(encoder.get(), size)) {
+                return encoder;
+            }
+        }
+        break;
+    }
     case PipeWireBaseEncodedStream::VP8: {
         if (forcedEncoder.isNull() || forcedEncoder == u"libvpx") {
             auto encoder = std::make_unique<LibVpxEncoder>(this);

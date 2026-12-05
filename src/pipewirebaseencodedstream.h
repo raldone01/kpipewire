@@ -41,6 +41,7 @@ public:
         H264Baseline,
         WebP,
         Gif,
+        HEVC,
     };
     Q_ENUM(Encoder)
 

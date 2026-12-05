@@ -192,9 +192,10 @@ bool Encoder::supportsHardwareEncoding()
         return false;
     }
 
-    return (vulkan->supportsProfile(VulkanUtils::Profile::H264Main) || vulkan->supportsProfile(VulkanUtils::Profile::H264Baseline)
-            || vulkan->supportsProfile(VulkanUtils::Profile::H264High))
-        && avcodec_find_encoder_by_name("h264_vulkan");
+    return ((vulkan->supportsProfile(VulkanUtils::Profile::H264Main) || vulkan->supportsProfile(VulkanUtils::Profile::H264Baseline)
+             || vulkan->supportsProfile(VulkanUtils::Profile::H264High))
+            && avcodec_find_encoder_by_name("h264_vulkan"))
+        || (vulkan->supportsProfile(VulkanUtils::Profile::HEVCMain) && avcodec_find_encoder_by_name("hevc_vulkan"));
 }
 
 void Encoder::setEncodingPreference(PipeWireBaseEncodedStream::EncodingPreference preference)

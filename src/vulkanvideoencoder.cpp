@@ -30,6 +30,10 @@ extern "C" {
 #define AV_PROFILE_H264_HIGH FF_PROFILE_H264_HIGH
 #endif
 
+#ifndef AV_PROFILE_HEVC_MAIN // ffmpeg before 8.0
+#define AV_PROFILE_HEVC_MAIN FF_PROFILE_HEVC_MAIN
+#endif
+
 using namespace std::string_literals;
 
 namespace
@@ -434,4 +438,34 @@ bool H264VulkanEncoder::fallbackToAlternativeProfile()
         return true;
     }
     return false;
+}
+
+HEVCVulkanEncoder::HEVCVulkanEncoder(PipeWireProduce *produce)
+    : VulkanVideoEncoder(produce)
+{
+}
+
+const char *HEVCVulkanEncoder::codecName() const
+{
+    return "hevc_vulkan";
+}
+
+VulkanUtils::Profile HEVCVulkanEncoder::vulkanProfile() const
+{
+    return VulkanUtils::Profile::HEVCMain;
+}
+
+int HEVCVulkanEncoder::codecProfile() const
+{
+    return AV_PROFILE_HEVC_MAIN;
+}
+
+int HEVCVulkanEncoder::defaultQuality() const
+{
+    return 26;
+}
+
+int HEVCVulkanEncoder::percentageToAbsoluteQuality(std::optional<quint8> quality)
+{
+    return mapQualityPercentageToQp(quality, 51);
 }

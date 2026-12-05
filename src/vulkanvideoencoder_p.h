@@ -64,3 +64,20 @@ protected:
 private:
     H264Profile m_profile = H264Profile::Main;
 };
+
+/**
+ * A hardware encoder that uses Vulkan Video to encode to HEVC (H.265).
+ */
+class HEVCVulkanEncoder : public VulkanVideoEncoder
+{
+public:
+    HEVCVulkanEncoder(PipeWireProduce *produce);
+
+    const char *codecName() const override;
+    VulkanUtils::Profile vulkanProfile() const override;
+    int percentageToAbsoluteQuality(std::optional<quint8> quality) override;
+
+protected:
+    int codecProfile() const override;
+    int defaultQuality() const override;
+};
