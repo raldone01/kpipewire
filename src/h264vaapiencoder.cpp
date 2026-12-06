@@ -112,7 +112,7 @@ bool H264VAAPIEncoder::initialize(const QSize &size)
         "out_color_transfer=bt470m",
         colorRange);
 
-    ret = avfilter_graph_parse(m_avFilterGraph, filterGraph.data(), outputs, inputs, NULL);
+    ret = avfilter_graph_parse(m_avFilterGraph, filterGraph.data(), outputs, inputs, nullptr);
     if (ret < 0) {
         qCWarning(PIPEWIRERECORD_LOGGING) << "Failed creating filter graph";
         return false;

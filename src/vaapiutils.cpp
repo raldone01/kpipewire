@@ -4,8 +4,8 @@
     SPDX-License-Identifier: LGPL-2.1-only OR LGPL-3.0-only OR LicenseRef-KDE-Accepted-LGPL
 */
 
-#include "vaapiutils_p.h"
 #include "rendernodecontext_p.h"
+#include "vaapiutils_p.h"
 #include <logging_vaapi.h>
 
 extern "C" {
@@ -134,25 +134,25 @@ VADisplay VaapiUtils::openDevice(int *fd, const QByteArray &path)
     VADisplay vaDpy;
 
     if (path.isEmpty()) {
-        return NULL;
+        return nullptr;
     }
 
     *fd = open(path.data(), O_RDWR);
     if (*fd < 0) {
         qCWarning(PIPEWIREVAAPI_LOGGING) << "VAAPI: Failed to open device" << path;
-        return NULL;
+        return nullptr;
     }
 
     vaDpy = vaGetDisplayDRM(*fd);
     if (!vaDpy) {
         qCWarning(PIPEWIREVAAPI_LOGGING) << "VAAPI: Failed to initialize DRM display";
-        return NULL;
+        return nullptr;
     }
 
     if (vaDisplayIsValid(vaDpy) == 0) {
         qCWarning(PIPEWIREVAAPI_LOGGING) << "Invalid VA display";
         vaTerminate(vaDpy);
-        return NULL;
+        return nullptr;
     }
 
     int major, minor;
@@ -160,7 +160,7 @@ VADisplay VaapiUtils::openDevice(int *fd, const QByteArray &path)
 
     if (va_status != VA_STATUS_SUCCESS) {
         qCWarning(PIPEWIREVAAPI_LOGGING) << "VAAPI: Failed to initialize display";
-        return NULL;
+        return nullptr;
     }
 
     qCDebug(PIPEWIREVAAPI_LOGGING) << "VAAPI: API version" << major << "." << minor;
