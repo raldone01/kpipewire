@@ -23,10 +23,13 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <QHash>
 #include <QOpenGLTexture>
 #include <QSocketNotifier>
 #include <QThread>
 #include <QVersionNumber>
+
+#include <mutex>
 
 #include <KLocalizedString>
 
@@ -218,6 +221,44 @@ static QHash<spa_video_format, QList<uint64_t>> queryDmaBufModifiers(EGLDisplay 
     }
     return ret;
 }
+
+namespace
+{
+struct ModifierCacheKey {
+    EGLDisplay display = EGL_NO_DISPLAY;
+    QByteArray renderNode;
+    PipeWireSourceStream::UsageHint usageHint = PipeWireSourceStream::UsageHint::Render;
+
+    bool operator==(const ModifierCacheKey &) const = default;
+};
+
+size_t qHash(const ModifierCacheKey &key, size_t seed = 0) noexcept
+{
+    return qHashMulti(seed, key.display, key.renderNode, key.usageHint);
+}
+
+QHash<spa_video_format, QList<uint64_t>>
+cachedDmaBufModifiers(EGLDisplay display, const QByteArray &renderNode, const QList<spa_video_format> &formats, PipeWireSourceStream::UsageHint usageHint)
+{
+    static std::mutex cacheMutex;
+    static QHash<ModifierCacheKey, QHash<spa_video_format, QList<uint64_t>>> modifierCache;
+
+    const ModifierCacheKey key{
+        .display = display,
+        .renderNode = renderNode,
+        .usageHint = usageHint,
+    };
+
+    std::lock_guard lock(cacheMutex);
+    if (const auto it = modifierCache.constFind(key); it != modifierCache.constEnd()) {
+        return *it;
+    }
+
+    auto modifiers = queryDmaBufModifiers(display, formats, usageHint);
+    modifierCache.insert(key, modifiers);
+    return modifiers;
+}
+} // namespace
 
 void PipeWireSourceStream::onStreamStateChanged(void *data, pw_stream_state old, pw_stream_state state, const char *error_message)
 {
@@ -563,7 +604,8 @@ QList<const spa_pod *> PipeWireSourceStream::createFormatsParams(QByteArray &buf
     };
     QList<const spa_pod *> params;
     params.reserve(formats.size() * 2);
-    const EGLDisplay display = RenderNodeResolver::resolveForCurrentSession().eglDisplay;
+    const auto renderContext = RenderNodeResolver::resolveForCurrentSession();
+    const EGLDisplay display = renderContext.eglDisplay;
 
     if (display == EGL_NO_DISPLAY) {
         d->m_allowDmaBuf = false;
@@ -580,17 +622,13 @@ QList<const spa_pod *> PipeWireSourceStream::createFormatsParams(QByteArray &buf
     }
 
     if (d->m_availableModifiers.isEmpty()) {
-        static QHash<spa_video_format, QList<uint64_t>> availableModifiers;
-        if (availableModifiers.isEmpty()) {
-            if (display != EGL_NO_DISPLAY) {
-                availableModifiers = queryDmaBufModifiers(display, formats, d->usageHint);
-            } else {
-                for (spa_video_format format : formats) {
-                    availableModifiers[format] = {};
-                }
+        if (display != EGL_NO_DISPLAY) {
+            d->m_availableModifiers = cachedDmaBufModifiers(display, renderContext.renderNode, formats, d->usageHint);
+        } else {
+            for (spa_video_format format : formats) {
+                d->m_availableModifiers[format] = {};
             }
         }
-        d->m_availableModifiers = availableModifiers;
     }
 
     // The modifier lists can be long. The builder does not write past its end but keeps counting,
